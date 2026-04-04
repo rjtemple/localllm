@@ -114,7 +114,7 @@ The installer:
 
 ### As Claude Code Hooks (automatic)
 
-After `install.sh`, it just works. Every prompt over 2,000 tokens gets compressed automatically. You'll see the savings in shorter context usage.
+After `install.sh`, it just works. Every prompt over 500 tokens gets compressed automatically. You'll see the savings in shorter context usage.
 
 ### CLI
 
@@ -175,7 +175,7 @@ tiers:
 cascade_order: [fast, primary, heavy]
 
 thresholds:
-  min_tokens_to_compress: 2000   # minimum tokens to trigger compression
+  min_tokens_to_compress: 500    # minimum tokens to trigger compression
   max_summary_tokens: 500
 
 safety_bypass:
@@ -218,7 +218,7 @@ Replace the `heavy` tier with MLX:
 │                  Claude Code                      │
 │                                                   │
 │  UserPromptSubmit ──► localllm compress            │
-│  (every prompt > 2K tokens)                       │
+│  (every prompt > 500 tokens)                       │
 │                                                   │
 │  PreCompact ──► localllm compress                  │
 │  (before context window compression)              │

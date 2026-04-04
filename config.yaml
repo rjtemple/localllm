@@ -15,7 +15,7 @@ tiers:
 cascade_order: [fast, primary, heavy]
 
 thresholds:
-  min_tokens_to_compress: 2000
+  min_tokens_to_compress: 500
   max_summary_tokens: 500
 
 safety_bypass:

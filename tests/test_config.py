@@ -16,7 +16,7 @@ tiers:
     endpoint: "http://localhost:11434"
     type: ollama
 thresholds:
-  min_tokens_to_compress: 2000
+  min_tokens_to_compress: 500
   max_summary_tokens: 500
 safety_bypass:
   - money|payment
@@ -27,7 +27,7 @@ think: false
 
     assert config.tiers["fast"].model == "gemma4:e2b"
     assert config.tiers["fast"].type == "ollama"
-    assert config.thresholds.min_tokens_to_compress == 2000
+    assert config.thresholds.min_tokens_to_compress == 500
     assert config.think is False
     assert len(config.safety_bypass) == 1
     os.unlink(f.name)

@@ -13,8 +13,8 @@ PROMPT=$(echo "$INPUT" | python3 -c "import sys,json; print(json.load(sys.stdin)
 WORD_COUNT=$(echo "$PROMPT" | wc -w | tr -d ' ')
 TOKEN_EST=$((WORD_COUNT * 3 / 4))
 
-# Only compress if over threshold (2000 tokens)
-if [ "$TOKEN_EST" -lt 2000 ]; then
+# Only compress if over threshold (500 tokens)
+if [ "$TOKEN_EST" -lt 500 ]; then
     echo '{}'
     exit 0
 fi

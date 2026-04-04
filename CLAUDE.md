@@ -8,7 +8,7 @@ LocalLLM is a local model preprocessing layer for Claude Code. It reduces API to
 
 Two Claude Code hooks in `~/.claude/settings.json`:
 
-- **UserPromptSubmit** → `hooks/localllm-preprocess.sh` — fires on every prompt. If >2,000 tokens, compresses via local model and injects a `systemMessage` with the summary.
+- **UserPromptSubmit** → `hooks/localllm-preprocess.sh` — fires on every prompt. If >500 tokens, compresses via local model and injects a `systemMessage` with the summary.
 - **PreCompact** → `hooks/localllm-precompact.sh` — fires before context compression. Produces domain-aware summary so critical state survives compaction.
 
 Both hooks are non-blocking. If local models are unavailable, they return `{}` (no-op).

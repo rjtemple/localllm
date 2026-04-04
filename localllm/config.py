@@ -20,7 +20,7 @@ class TierConfig:
 
 @dataclass
 class Thresholds:
-    min_tokens_to_compress: int = 2000
+    min_tokens_to_compress: int = 500
     max_summary_tokens: int = 500
 
 
@@ -63,7 +63,7 @@ _DEFAULTS = {
         },
     },
     "cascade_order": ["fast", "primary", "heavy", "extra_heavy", "pi"],
-    "thresholds": {"min_tokens_to_compress": 2000, "max_summary_tokens": 500},
+    "thresholds": {"min_tokens_to_compress": 500, "max_summary_tokens": 500},
     "safety_bypass": [
         "money|payment|invoice|billing",
         "deploy|production|release",
@@ -86,7 +86,7 @@ def _parse_config(raw: dict) -> Config:
 
     thresholds_data = raw.get("thresholds", {})
     thresholds = Thresholds(
-        min_tokens_to_compress=thresholds_data.get("min_tokens_to_compress", 2000),
+        min_tokens_to_compress=thresholds_data.get("min_tokens_to_compress", 500),
         max_summary_tokens=thresholds_data.get("max_summary_tokens", 500),
     )
 
