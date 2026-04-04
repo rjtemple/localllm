@@ -1,0 +1,27 @@
+tiers:
+  fast:
+    model: "gemma4:e2b"
+    endpoint: "http://localhost:11434"
+    type: ollama
+  primary:
+    model: "gemma4:e4b"
+    endpoint: "http://localhost:11434"
+    type: ollama
+  heavy:
+    model: "Qwen3.5-35B-A3B-UD-IQ3_XXS"
+    endpoint: "http://localhost:8081"
+    type: llama_cpp
+
+cascade_order: [fast, primary, heavy]
+
+thresholds:
+  min_tokens_to_compress: 2000
+  max_summary_tokens: 500
+
+safety_bypass:
+  - money|payment|invoice|billing
+  - deploy|production|release
+  - password|credential|secret|token
+  - delete|drop|destroy|rm -rf
+
+think: false

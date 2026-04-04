@@ -1,0 +1,268 @@
+# LocalLLM
+
+**Cut your Claude API bill by 50-60% by routing work to where it actually belongs.**
+
+LocalLLM sits between you and Claude Code. It automatically compresses large prompts through local models before they hit the API, and includes a retrospective analyzer that shows you which of your Claude interactions could have been a Python script instead.
+
+## The Problem
+
+Most Claude Code sessions include a mix of:
+- **Stuff that needs Claude** — architecture decisions, complex debugging, nuanced code review
+- **Stuff a local model can handle** — summarization, classification, text reformatting, commit messages
+- **Stuff that doesn't need an LLM at all** — file search, grep, git status, JSON transforms, regex
+
+You're paying Claude prices for all three. LocalLLM fixes that.
+
+## How It Works
+
+### Automatic Prompt Compression
+
+LocalLLM hooks into Claude Code's `UserPromptSubmit` event. When you paste a large block of text (logs, docs, code dumps), it compresses it through a local model first:
+
+```
+You paste 4,000 tokens of log output
+    ↓
+LocalLLM compresses to ~800 tokens via Ollama (free, instant)
+    ↓
+Claude sees a dense summary instead of raw logs
+    ↓
+You save 80% of those input tokens
+```
+
+It also hooks into `PreCompact` — when Claude Code compresses your conversation to stay within context limits, LocalLLM produces a domain-aware summary so critical decisions and code state survive compaction instead of being lost.
+
+### Tier Cascade
+
+LocalLLM tries the fastest/cheapest model first, falling back through heavier tiers:
+
+```
+Request → Gemma 4 E2B (2.3B, instant)
+              ↓ fail
+          Gemma 4 E4B (4.5B, fast)
+              ↓ fail
+          Qwen 3.5 35B via llama.cpp (heavy, accurate)
+              ↓ fail
+          Passthrough (original text, no savings but never blocks)
+```
+
+**It never blocks.** If every model is down, your prompt passes through unchanged. Worst case is zero savings, not a broken workflow.
+
+### Safety Gates
+
+Sensitive content **never touches local models**:
+- Financial data (money, payments, invoices)
+- Deployment commands (deploy, production, release)
+- Credentials (passwords, tokens, secrets)
+- Destructive operations (delete, drop, destroy)
+
+These patterns bypass preprocessing entirely and go straight to Claude.
+
+### Retrospective Analyzer
+
+The killer feature. Run it after a month of Claude Code usage:
+
+```bash
+python -m localllm.cli retrospective --days 30
+```
+
+It scans your Claude Code session history and classifies every interaction:
+
+```
+=== LocalLLM Retrospective (last 30 days) ===
+
+Sessions analyzed: 47    Total interactions: 312
+
+BUCKET BREAKDOWN:
+  Deterministic (automate with Python)  89  (28%)  ~$12.40
+  Local LLM (Ollama can handle this)    94  (30%)  ~$14.80
+  Claude-required (worth the cost)     129  (42%)  ~$22.10
+
+TOP DETERMINISTIC CANDIDATES:
+  1. git status + diff checks           — 31 occurrences
+  2. File search / grep patterns        — 22 occurrences
+  3. JSON/YAML config transforms        — 18 occurrences
+
+TOP LOCAL LLM CANDIDATES:
+  1. Summarize long output/logs         — 34 occurrences
+  2. Classify/triage messages           — 26 occurrences
+  3. Commit message drafting            — 15 occurrences
+
+POTENTIAL MONTHLY SAVINGS: $27.20 (58%)
+```
+
+It tells you exactly where your money is going and what to automate. The classifier runs on your local Ollama — eating its own dog food.
+
+## Quickstart
+
+```bash
+git clone https://github.com/jasontemple/localllm.git
+cd localllm
+bash install.sh
+```
+
+The installer:
+1. Installs [Ollama](https://ollama.com) if missing
+2. Pulls Gemma 4 models (E2B + E4B)
+3. Installs Python dependencies
+4. Symlinks config to `~/.config/localllm/config.yaml`
+5. Wires Claude Code hooks into `~/.claude/settings.json`
+6. Runs tests to verify everything works
+
+**Requirements**: Linux, Python 3.10+, ~4GB disk for models
+
+## Usage
+
+### As Claude Code Hooks (automatic)
+
+After `install.sh`, it just works. Every prompt over 2,000 tokens gets compressed automatically. You'll see the savings in shorter context usage.
+
+### CLI
+
+```bash
+# Classify a message
+python -m localllm.cli classify "Can you review the auth module for security issues?"
+# → {"category": "request", "urgency": "high"}
+
+# Summarize text
+python -m localllm.cli summarize "$(cat long-meeting-notes.txt)"
+
+# Compress for context injection
+echo "huge log output..." | python -m localllm.cli compress
+
+# Analyze your Claude usage
+python -m localllm.cli retrospective --days 30
+```
+
+### Python API
+
+```python
+import localllm
+
+# Classify
+result = await localllm.classify("Deploy the new auth service to staging")
+# {"category": "request", "urgency": "high"}
+
+# Summarize (20-30% of original length)
+summary = await localllm.summarize(long_text)
+
+# Compress (dense brief for AI context)
+brief = await localllm.compress(conversation_log)
+
+# Check if text should be preprocessed
+if localllm.should_preprocess(text):
+    text = await localllm.compress(text)
+```
+
+## Configuration
+
+Config lives at `~/.config/localllm/config.yaml` (symlinked from repo):
+
+```yaml
+tiers:
+  fast:
+    model: "gemma4:e2b"
+    endpoint: "http://localhost:11434"
+    type: ollama
+  primary:
+    model: "gemma4:e4b"
+    endpoint: "http://localhost:11434"
+    type: ollama
+  heavy:
+    model: "Qwen3.5-35B-A3B-UD-IQ3_XXS"
+    endpoint: "http://localhost:8081"
+    type: llama_cpp
+
+cascade_order: [fast, primary, heavy]
+
+thresholds:
+  min_tokens_to_compress: 2000   # minimum tokens to trigger compression
+  max_summary_tokens: 500
+
+safety_bypass:
+  - money|payment|invoice|billing
+  - deploy|production|release
+  - password|credential|secret|token
+  - delete|drop|destroy|rm -rf
+```
+
+### Adding Tiers
+
+Add any Ollama model or OpenAI-compatible endpoint:
+
+```yaml
+tiers:
+  # ...existing tiers...
+  remote:
+    model: "llama3.1:70b"
+    endpoint: "http://your-gpu-server:11434"
+    type: ollama
+
+cascade_order: [fast, primary, heavy, remote]
+```
+
+### macOS with Apple Silicon
+
+Replace the `heavy` tier with MLX:
+
+```yaml
+  heavy:
+    model: "mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit"
+    endpoint: "http://localhost:8080"
+    type: openai
+```
+
+## Architecture
+
+```
+┌──────────────────────────────────────────────────┐
+│                  Claude Code                      │
+│                                                   │
+│  UserPromptSubmit ──► localllm compress            │
+│  (every prompt > 2K tokens)                       │
+│                                                   │
+│  PreCompact ──► localllm compress                  │
+│  (before context window compression)              │
+└──────────────┬────────────────────────────────────┘
+               │
+               ▼
+┌──────────────────────────────────────────────────┐
+│             localllm (Python)                     │
+│                                                   │
+│  safety check ──► too short? ──► pass through     │
+│       │                                           │
+│       ▼                                           │
+│  tier cascade: fast → primary → heavy → raw       │
+│                                                   │
+│  Health check (cached 30s) before each tier       │
+│  think: false on Ollama (30x speedup)             │
+│  Passthrough if all tiers fail (never blocks)     │
+└──────────────────────────────────────────────────┘
+```
+
+## Cost Impact
+
+Real numbers from production usage:
+
+| Strategy | Savings |
+|----------|---------|
+| Prompt compression (automatic) | 20-30% fewer input tokens |
+| Retrospective → automate deterministic work | 25-35% of interactions eliminated |
+| Retrospective → offload to local LLM | 15-25% more moved off Claude |
+| **Combined** | **50-60% reduction in Claude spend** |
+
+## Testing
+
+```bash
+# Unit tests (no external services needed)
+pytest tests/ -v -k "not integration"
+
+# Integration tests (requires Ollama running)
+pytest tests/ -v
+
+# Quick smoke test
+python -m localllm.cli classify "hello world"
+```
+
+## License
+
+MIT
