@@ -58,7 +58,7 @@ _DEFAULTS = {
         },
         "pi": {
             "model": "gemma4:e2b",
-            "endpoint": "http://100.94.241.89:11434",
+            "endpoint": "change_to_yours",
             "type": "ollama",
         },
     },
