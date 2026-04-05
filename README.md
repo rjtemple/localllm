@@ -92,6 +92,39 @@ POTENTIAL MONTHLY SAVINGS: $27.20 (58%)
 
 It tells you exactly where your money is going and what to automate. The classifier runs on your local Ollama — eating its own dog food.
 
+### Monitor Dashboard
+
+A real-time dashboard that visualizes your Claude Code usage, LocalLLM savings, and detects anomalies — all running locally in your browser.
+
+```bash
+python -m localllm.cli monitor
+```
+
+This opens a dark-themed dashboard at `http://localhost:8741` with:
+
+- **Live stats** — requests, tokens, cost, and savings ticking in real-time
+- **Bucket breakdown** — donut chart showing what needed Claude vs what could've been local or scripted
+- **Cascade health** — green/red status for each model tier with latency
+- **Incident detection** — token explosions, retry loops, cascade failures, cost spikes
+- **Timeline** — tokens, cost, and savings plotted over time
+- **Session explorer** — drill into any session to see its event breakdown
+- **Lookback** — switch between 1 hour, today, 7 days, or 30 days of history
+
+On first launch it backfills from your existing Claude Code session files, so you get historical data immediately.
+
+```bash
+# Run as a background daemon
+python -m localllm.cli monitor --daemon
+
+# Check status
+python -m localllm.cli monitor --status
+
+# Stop the daemon
+python -m localllm.cli monitor --stop
+```
+
+Data is stored in SQLite at `~/.local/share/localllm/monitor.db`. Everything stays on your machine.
+
 ## Quickstart
 
 ```bash
@@ -131,6 +164,9 @@ echo "huge log output..." | python -m localllm.cli compress
 
 # Analyze your Claude usage
 python -m localllm.cli retrospective --days 30
+
+# Launch the monitor dashboard
+python -m localllm.cli monitor
 ```
 
 ### Python API
@@ -253,7 +289,7 @@ Real numbers from production usage:
 ## Testing
 
 ```bash
-# Unit tests (no external services needed)
+# Unit tests (no external services needed) — 48 tests
 pytest tests/ -v -k "not integration"
 
 # Integration tests (requires Ollama running)
