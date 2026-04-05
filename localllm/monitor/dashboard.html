@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LocalLLM Monitor</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --border: #30363d;
+  --text: #e6edf3;
+  --text-dim: #8b949e;
+  --green: #3fb950;
+  --green-dim: rgba(63,185,80,0.15);
+  --red: #f85149;
+  --red-dim: rgba(248,81,73,0.15);
+  --blue: #58a6ff;
+  --blue-dim: rgba(88,166,255,0.15);
+  --yellow: #d29922;
+  --yellow-dim: rgba(210,153,34,0.15);
+  --purple: #bc8cff;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+  padding: 20px;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.header h1 {
+  font-size: 20px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.header h1 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+
+.time-selector {
+  display: flex;
+  gap: 4px;
+  background: var(--surface);
+  border-radius: 6px;
+  padding: 2px;
+  border: 1px solid var(--border);
+}
+
+.time-selector button {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  padding: 6px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.time-selector button.active {
+  background: var(--border);
+  color: var(--text);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: auto auto auto;
+  gap: 16px;
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.panel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 12px;
+}
+
+/* Live Stats */
+.stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.stat {
+  padding: 8px;
+  border-radius: 6px;
+}
+
+.stat-label {
+  font-size: 11px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.stat-value {
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-value.green { color: var(--green); }
+.stat-value.red { color: var(--red); }
+.stat-value.blue { color: var(--blue); }
+
+.stat-delta {
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.stat-delta.positive { color: var(--green); }
+.stat-delta.negative { color: var(--red); }
+
+/* Cascade Health */
+.tier-list { display: flex; flex-direction: column; gap: 8px; }
+
+.tier-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border-radius: 6px;
+}
+
+.tier-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.tier-dot.up { background: var(--green); box-shadow: 0 0 6px var(--green); }
+.tier-dot.down { background: var(--red); box-shadow: 0 0 6px var(--red); }
+
+.tier-name { font-weight: 600; font-size: 14px; flex: 1; }
+
+.tier-model { font-size: 12px; color: var(--text-dim); flex: 2; }
+
+.tier-latency { font-size: 12px; color: var(--text-dim); text-align: right; width: 60px; }
+
+/* Bucket Breakdown */
+.bucket-chart { display: flex; gap: 16px; align-items: center; }
+
+.donut-container { position: relative; width: 120px; height: 120px; flex-shrink: 0; }
+
+.donut-center {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+}
+
+.donut-center .total { font-size: 24px; font-weight: 700; }
+.donut-center .label { font-size: 10px; color: var(--text-dim); }
+
+.bucket-legend { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+
+.bucket-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.bucket-row:hover { background: var(--bg); }
+
+.bucket-color { width: 12px; height: 12px; border-radius: 3px; flex-shrink: 0; }
+.bucket-color.deterministic { background: var(--green); }
+.bucket-color.local_llm { background: var(--blue); }
+.bucket-color.claude { background: var(--purple); }
+
+.bucket-name { font-size: 13px; flex: 1; }
+
+.bucket-count { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.bucket-cost { font-size: 12px; color: var(--text-dim); width: 60px; text-align: right; }
+
+/* Incidents */
+.incident-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.incident-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.incident-severity {
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.incident-severity.warn { background: var(--yellow-dim); color: var(--yellow); }
+.incident-severity.critical { background: var(--red-dim); color: var(--red); }
+
+.incident-desc { flex: 1; color: var(--text-dim); }
+
+.incident-time { font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+
+.incident-resolve {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  padding: 2px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.incident-resolve:hover { border-color: var(--green); color: var(--green); }
+
+.empty-state {
+  color: var(--text-dim);
+  font-size: 13px;
+  text-align: center;
+  padding: 24px;
+}
+
+/* Timeline */
+.timeline-panel { grid-column: 1 / -1; }
+
+.timeline-chart {
+  width: 100%;
+  height: 200px;
+  position: relative;
+}
+
+.timeline-chart svg { width: 100%; height: 100%; }
+
+.timeline-legend {
+  display: flex;
+  gap: 16px;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.legend-swatch { width: 12px; height: 3px; border-radius: 2px; }
+
+/* Sessions panel */
+.sessions-panel { grid-column: 1 / -1; }
+
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.session-row:hover { border: 1px solid var(--border); margin: -1px; }
+
+.session-id { font-family: monospace; color: var(--blue); width: 100px; overflow: hidden; text-overflow: ellipsis; }
+.session-time { color: var(--text-dim); width: 140px; }
+.session-interactions { width: 60px; text-align: right; }
+.session-cost { width: 60px; text-align: right; color: var(--yellow); }
+.session-bucket {
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.session-bucket.deterministic { background: var(--green-dim); color: var(--green); }
+.session-bucket.local_llm { background: var(--blue-dim); color: var(--blue); }
+.session-bucket.claude { background: rgba(188,140,255,0.15); color: var(--purple); }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1><span class="dot"></span> LocalLLM Monitor</h1>
+  <div class="time-selector" id="timeSelector">
+    <button data-window="1h">1H</button>
+    <button data-window="today" class="active">Today</button>
+    <button data-window="7d">7D</button>
+    <button data-window="30d">30D</button>
+  </div>
+</div>
+
+<div class="grid">
+  <!-- Live Stats -->
+  <div class="panel">
+    <div class="panel-title">Live Stats</div>
+    <div class="stats-grid" id="liveStats">
+      <div class="stat">
+        <div class="stat-label">Requests</div>
+        <div class="stat-value blue" id="statRequests">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Tokens In</div>
+        <div class="stat-value" id="statTokens">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Cost</div>
+        <div class="stat-value red" id="statCost">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Savings</div>
+        <div class="stat-value green" id="statSavings">-</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cascade Health -->
+  <div class="panel">
+    <div class="panel-title">Cascade Health</div>
+    <div class="tier-list" id="cascadeHealth">
+      <div class="empty-state">Loading...</div>
+    </div>
+  </div>
+
+  <!-- Bucket Breakdown -->
+  <div class="panel">
+    <div class="panel-title">Bucket Breakdown</div>
+    <div class="bucket-chart" id="bucketChart">
+      <div class="donut-container">
+        <svg viewBox="0 0 120 120" id="donut"></svg>
+        <div class="donut-center">
+          <div class="total" id="donutTotal">0</div>
+          <div class="label">events</div>
+        </div>
+      </div>
+      <div class="bucket-legend" id="bucketLegend"></div>
+    </div>
+  </div>
+
+  <!-- Incidents -->
+  <div class="panel">
+    <div class="panel-title">Incidents</div>
+    <div class="incident-list" id="incidentList">
+      <div class="empty-state">No incidents</div>
+    </div>
+  </div>
+
+  <!-- Timeline -->
+  <div class="panel timeline-panel">
+    <div class="panel-title">Timeline</div>
+    <div class="timeline-chart" id="timelineChart">
+      <svg id="timelineSvg"></svg>
+    </div>
+    <div class="timeline-legend">
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--blue)"></div> Tokens</div>
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--red)"></div> Cost</div>
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--green)"></div> Savings</div>
+    </div>
+  </div>
+
+  <!-- Sessions -->
+  <div class="panel sessions-panel">
+    <div class="panel-title">Sessions</div>
+    <div class="session-list" id="sessionList">
+      <div class="empty-state">Loading...</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = '';
+let currentWindow = 'today';
+
+// ── Time Window ──────────────────────────────────────────────
+
+function getTimeRange(window) {
+  const now = new Date();
+  let start;
+  switch (window) {
+    case '1h': start = new Date(now - 3600000); break;
+    case 'today': start = new Date(now.getFullYear(), now.getMonth(), now.getDate()); break;
+    case '7d': start = new Date(now - 7 * 86400000); break;
+    case '30d': start = new Date(now - 30 * 86400000); break;
+    default: start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  return { start: start.toISOString(), end: now.toISOString() };
+}
+
+document.getElementById('timeSelector').addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  document.querySelectorAll('.time-selector button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  currentWindow = btn.dataset.window;
+  refreshAll();
+});
+
+// ── Data Fetching ────────────────────────────────────────────
+
+async function fetchJSON(url) {
+  const resp = await fetch(API + url);
+  return resp.json();
+}
+
+function fmt(n) { return n >= 1000000 ? (n/1000000).toFixed(1) + 'M' : n >= 1000 ? (n/1000).toFixed(1) + 'K' : String(n); }
+function fmtCost(n) { return '$' + n.toFixed(2); }
+
+// ── Live Stats ───────────────────────────────────────────────
+
+async function refreshStats() {
+  const { start, end } = getTimeRange(currentWindow);
+  const data = await fetchJSON(`/api/v1/metrics/realtime?window=${currentWindow === 'today' ? '24h' : currentWindow}`);
+  document.getElementById('statRequests').textContent = fmt(data.total_requests || 0);
+  document.getElementById('statTokens').textContent = fmt(data.total_input_tokens || 0);
+  document.getElementById('statCost').textContent = fmtCost(data.total_cost || 0);
+  document.getElementById('statSavings').textContent = fmtCost(data.savings_estimate || 0);
+}
+
+// ── Cascade Health ───────────────────────────────────────────
+
+async function refreshCascade() {
+  const data = await fetchJSON('/api/v1/cascade/health');
+  const container = document.getElementById('cascadeHealth');
+  const tiers = Object.entries(data);
+  if (!tiers.length) {
+    container.innerHTML = '<div class="empty-state">No tiers configured</div>';
+    return;
+  }
+  container.innerHTML = tiers.map(([name, info]) => `
+    <div class="tier-row">
+      <div class="tier-dot ${info.healthy ? 'up' : 'down'}"></div>
+      <div class="tier-name">${name}</div>
+      <div class="tier-model">${info.model}</div>
+      <div class="tier-latency">${info.last_latency_ms ? info.last_latency_ms + 'ms' : '-'}</div>
+    </div>
+  `).join('');
+}
+
+// ── Bucket Breakdown ─────────────────────────────────────────
+
+async function refreshBuckets() {
+  const { start, end } = getTimeRange(currentWindow);
+  const data = await fetchJSON(`/api/v1/metrics/buckets?start=${start}&end=${end}`);
+  const buckets = [
+    { key: 'deterministic', label: 'Deterministic', data: data.deterministic },
+    { key: 'local_llm', label: 'Local LLM', data: data.local_llm },
+    { key: 'claude', label: 'Claude', data: data.claude },
+  ];
+  const total = buckets.reduce((s, b) => s + (b.data?.count || 0), 0);
+  document.getElementById('donutTotal').textContent = fmt(total);
+
+  // Donut SVG
+  const svg = document.getElementById('donut');
+  const colors = { deterministic: '#3fb950', local_llm: '#58a6ff', claude: '#bc8cff' };
+  let html = '';
+  if (total > 0) {
+    const cx = 60, cy = 60, r = 48;
+    let angle = -90;
+    for (const b of buckets) {
+      const count = b.data?.count || 0;
+      if (count === 0) continue;
+      const pct = count / total;
+      const a1 = angle * Math.PI / 180;
+      angle += pct * 360;
+      const a2 = angle * Math.PI / 180;
+      const large = pct > 0.5 ? 1 : 0;
+      const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+      const x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
+      if (pct >= 0.999) {
+        html += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${colors[b.key]}" stroke-width="16"/>`;
+      } else {
+        html += `<path d="M${cx},${cy} L${x1},${y1} A${r},${r} 0 ${large} 1 ${x2},${y2} Z" fill="${colors[b.key]}" opacity="0.85"/>`;
+      }
+    }
+    // Inner circle to make it a donut
+    html += `<circle cx="${cx}" cy="${cy}" r="32" fill="var(--surface)"/>`;
+  } else {
+    html = `<circle cx="60" cy="60" r="48" fill="none" stroke="var(--border)" stroke-width="16"/>`;
+    html += `<circle cx="60" cy="60" r="32" fill="var(--surface)"/>`;
+  }
+  svg.innerHTML = html;
+
+  // Legend
+  const legend = document.getElementById('bucketLegend');
+  legend.innerHTML = buckets.map(b => `
+    <div class="bucket-row">
+      <div class="bucket-color ${b.key}"></div>
+      <div class="bucket-name">${b.label}</div>
+      <div class="bucket-count">${b.data?.count || 0}</div>
+      <div class="bucket-cost">${fmtCost(b.data?.cost || 0)}</div>
+    </div>
+  `).join('');
+}
+
+// ── Incidents ────────────────────────────────────────────────
+
+async function refreshIncidents() {
+  const data = await fetchJSON('/api/v1/incidents?status=open&limit=20');
+  const container = document.getElementById('incidentList');
+  if (!data.length) {
+    container.innerHTML = '<div class="empty-state">No open incidents</div>';
+    return;
+  }
+  container.innerHTML = data.map(inc => {
+    const time = new Date(inc.timestamp).toLocaleTimeString();
+    return `
+      <div class="incident-row">
+        <span class="incident-severity ${inc.severity}">${inc.severity}</span>
+        <span class="incident-desc">${inc.description || inc.incident_type}</span>
+        <span class="incident-time">${time}</span>
+        <button class="incident-resolve" onclick="resolveIncident(${inc.id})">resolve</button>
+      </div>
+    `;
+  }).join('');
+}
+
+async function resolveIncident(id) {
+  await fetch(API + `/api/v1/incidents/${id}/resolve`, { method: 'POST' });
+  refreshIncidents();
+}
+
+// ── Timeline ─────────────────────────────────────────────────
+
+async function refreshTimeline() {
+  const { start, end } = getTimeRange(currentWindow);
+  const interval = currentWindow === '1h' ? 'hour' : currentWindow === '30d' ? 'day' : 'hour';
+  const data = await fetchJSON(`/api/v1/metrics/timeseries?start=${start}&end=${end}&interval=${interval}`);
+
+  const svg = document.getElementById('timelineSvg');
+  const rect = svg.parentElement.getBoundingClientRect();
+  const w = rect.width, h = 200;
+  const pad = { top: 10, right: 10, bottom: 30, left: 50 };
+  const plotW = w - pad.left - pad.right;
+  const plotH = h - pad.top - pad.bottom;
+
+  if (!data.length) {
+    svg.innerHTML = `<text x="${w/2}" y="${h/2}" text-anchor="middle" fill="var(--text-dim)" font-size="13">No data for this period</text>`;
+    return;
+  }
+
+  const maxTokens = Math.max(...data.map(d => d.tokens), 1);
+  const maxCost = Math.max(...data.map(d => Math.max(d.cost, d.savings)), 0.01);
+
+  function line(points, color) {
+    if (points.length < 2) return '';
+    const d = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
+    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"/>`;
+  }
+
+  const tokenPts = data.map((d, i) => ({
+    x: pad.left + (i / (data.length - 1 || 1)) * plotW,
+    y: pad.top + plotH - (d.tokens / maxTokens) * plotH,
+  }));
+  const costPts = data.map((d, i) => ({
+    x: pad.left + (i / (data.length - 1 || 1)) * plotW,
+    y: pad.top + plotH - (d.cost / maxCost) * plotH,
+  }));
+  const savingPts = data.map((d, i) => ({
+    x: pad.left + (i / (data.length - 1 || 1)) * plotW,
+    y: pad.top + plotH - (d.savings / maxCost) * plotH,
+  }));
+
+  // Axes
+  let html = '';
+  html += `<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top+plotH}" stroke="var(--border)" stroke-width="1"/>`;
+  html += `<line x1="${pad.left}" y1="${pad.top+plotH}" x2="${pad.left+plotW}" y2="${pad.top+plotH}" stroke="var(--border)" stroke-width="1"/>`;
+
+  // Y labels
+  html += `<text x="${pad.left-4}" y="${pad.top+8}" text-anchor="end" fill="var(--text-dim)" font-size="10">${fmt(maxTokens)}</text>`;
+  html += `<text x="${pad.left-4}" y="${pad.top+plotH}" text-anchor="end" fill="var(--text-dim)" font-size="10">0</text>`;
+
+  // X labels (first, mid, last)
+  if (data.length > 0) {
+    const fmtTime = ts => { const d = new Date(ts); return d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); };
+    html += `<text x="${pad.left}" y="${h-4}" text-anchor="start" fill="var(--text-dim)" font-size="10">${fmtTime(data[0].ts)}</text>`;
+    if (data.length > 2) {
+      const mid = Math.floor(data.length / 2);
+      html += `<text x="${pad.left + plotW/2}" y="${h-4}" text-anchor="middle" fill="var(--text-dim)" font-size="10">${fmtTime(data[mid].ts)}</text>`;
+    }
+    html += `<text x="${pad.left+plotW}" y="${h-4}" text-anchor="end" fill="var(--text-dim)" font-size="10">${fmtTime(data[data.length-1].ts)}</text>`;
+  }
+
+  html += line(tokenPts, 'var(--blue)');
+  html += line(costPts, 'var(--red)');
+  html += line(savingPts, 'var(--green)');
+
+  svg.innerHTML = html;
+}
+
+// ── Sessions ─────────────────────────────────────────────────
+
+async function refreshSessions() {
+  const { start, end } = getTimeRange(currentWindow);
+  const data = await fetchJSON(`/api/v1/sessions?start=${start}&end=${end}`);
+  const container = document.getElementById('sessionList');
+  if (!data.length) {
+    container.innerHTML = '<div class="empty-state">No sessions in this period</div>';
+    return;
+  }
+  container.innerHTML = data.slice(0, 20).map(s => {
+    const time = new Date(s.start).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const bucket = s.top_bucket || 'claude';
+    return `
+      <div class="session-row">
+        <div class="session-id">${(s.session_id || '').slice(0, 12)}</div>
+        <div class="session-time">${time}</div>
+        <div class="session-interactions">${s.interactions}</div>
+        <div class="session-cost">${fmtCost(s.cost || 0)}</div>
+        <div class="session-bucket ${bucket}">${bucket}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+// ── SSE Stream ───────────────────────────────────────────────
+
+function connectStream() {
+  const es = new EventSource(API + '/api/v1/stream');
+  es.addEventListener('metrics', e => {
+    const data = JSON.parse(e.data);
+    document.getElementById('statRequests').textContent = fmt(data.total_requests || 0);
+    document.getElementById('statTokens').textContent = fmt(data.total_input_tokens || 0);
+    document.getElementById('statCost').textContent = fmtCost(data.total_cost || 0);
+    document.getElementById('statSavings').textContent = fmtCost(data.savings_estimate || 0);
+  });
+  es.onerror = () => {
+    es.close();
+    setTimeout(connectStream, 5000);
+  };
+}
+
+// ── Refresh All ──────────────────────────────────────────────
+
+async function refreshAll() {
+  await Promise.all([
+    refreshStats(),
+    refreshCascade(),
+    refreshBuckets(),
+    refreshIncidents(),
+    refreshTimeline(),
+    refreshSessions(),
+  ]);
+}
+
+// Initial load
+refreshAll();
+connectStream();
+
+// Periodic refresh (cascade health + incidents)
+setInterval(refreshCascade, 30000);
+setInterval(refreshIncidents, 15000);
+</script>
+</body>
+</html>

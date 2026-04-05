@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -55,6 +56,33 @@ def retrospective(days: int, claude_dir: str | None):
     path = Path(claude_dir) if claude_dir else None
     report = analyze(claude_dir=path, days=days)
     click.echo(format_report(report))
+
+
+@cli.command()
+@click.option("--port", default=8741, help="Port to run the monitor server on.")
+@click.option("--no-open", is_flag=True, help="Don't open the browser automatically.")
+@click.option("--backfill-days", default=90, help="Days of history to backfill on first run.")
+@click.option("--daemon", is_flag=True, help="Run in background as a daemon.")
+@click.option("--stop", is_flag=True, help="Stop a running daemon.")
+@click.option("--status", is_flag=True, help="Show daemon status.")
+def monitor(port: int, no_open: bool, backfill_days: int, daemon: bool, stop: bool, status: bool):
+    """Launch the LocalLLM Monitor dashboard."""
+    from localllm.monitor.server import run_monitor, stop_daemon, show_status
+
+    if stop:
+        stop_daemon()
+        return
+
+    if status:
+        show_status()
+        return
+
+    run_monitor(
+        port=port,
+        open_browser=not no_open,
+        backfill_days=backfill_days,
+        daemon=daemon,
+    )
 
 
 if __name__ == "__main__":

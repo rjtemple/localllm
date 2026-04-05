@@ -33,3 +33,15 @@ import json, sys
 summary = sys.stdin.read().strip()
 print(json.dumps({'systemMessage': f'Pre-compressed context summary (original was {$WORD_COUNT} words): {summary}'}))
 " <<< "$COMPRESSED"
+
+# Fire-and-forget to monitor (if running)
+COMPRESSED_WORDS=$(echo "$COMPRESSED" | wc -w | tr -d ' ')
+COMPRESSED_EST=$((COMPRESSED_WORDS * 3 / 4))
+if [ "$TOKEN_EST" -gt 0 ]; then
+    RATIO=$(python3 -c "print(round($COMPRESSED_EST / $TOKEN_EST, 3))")
+else
+    RATIO="1.0"
+fi
+curl -s -m 1 -X POST "http://localhost:8741/api/v1/ingest" \
+  -H "Content-Type: application/json" \
+  -d "{\"event_type\":\"compression\",\"input_tokens\":$TOKEN_EST,\"output_tokens\":$COMPRESSED_EST,\"compression_ratio\":$RATIO,\"tier_used\":\"local\"}" &>/dev/null &
