@@ -10,7 +10,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 from localllm.monitor.store import MonitorEvent, Store
-from localllm.monitor.analysis import run_detectors, DETECTOR_INTERVAL
+from localllm.monitor.analysis import run_detectors, compute_offloading_stats, DETECTOR_INTERVAL
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,18 @@ def create_app(store: Store) -> FastAPI:
         if not end:
             end = now.isoformat()
         return store.get_timeseries(start, end, interval)
+
+    @app.get("/api/v1/metrics/offloading")
+    async def metrics_offloading(window: str = "1d"):
+        """Track what % of work was offloaded to local models vs Claude API."""
+        hours = 24
+        if window.endswith("h"):
+            hours = int(window[:-1])
+        elif window.endswith("d"):
+            hours = int(window[:-1]) * 24
+        elif window.endswith("w"):
+            hours = int(window[:-1]) * 24 * 7
+        return compute_offloading_stats(store, timedelta(hours=hours))
 
     # ── Cascade Health ──────────────────────────────────────────
 
@@ -148,12 +160,15 @@ def create_app(store: Store) -> FastAPI:
     @app.post("/api/v1/ingest")
     async def ingest(request: Request):
         data = await request.json()
+        bucket = data.get("bucket", "claude")
+        # Auto-mark as offloaded if bucket is deterministic or local_llm
+        offloaded = bucket in ("deterministic", "local_llm")
         event = MonitorEvent(
             timestamp=data.get("timestamp", datetime.now().isoformat()),
             session_id=data.get("session_id", ""),
             event_type=data.get("event_type", "compression"),
             source="hook",
-            bucket=data.get("bucket", "claude"),
+            bucket=bucket,
             tier_used=data.get("tier_used"),
             compression_ratio=data.get("compression_ratio"),
             cascade_latency_ms=data.get("cascade_latency_ms"),
@@ -161,6 +176,8 @@ def create_app(store: Store) -> FastAPI:
             input_tokens=data.get("input_tokens", 0),
             output_tokens=data.get("output_tokens", 0),
             cost_estimate=data.get("cost_estimate", 0.0),
+            offloaded=offloaded,
+            offload_reason=bucket if offloaded else "",
         )
         event_id = store.insert_event(event)
         return {"id": event_id}

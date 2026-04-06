@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS events (
     cascade_latency_ms INTEGER,
     safety_bypassed   INTEGER DEFAULT 0,
     bucket            TEXT NOT NULL,
-    cost_estimate     REAL DEFAULT 0.0
+    cost_estimate     REAL DEFAULT 0.0,
+    offloaded         INTEGER DEFAULT 0,
+    offload_reason    TEXT
 );
 
 CREATE TABLE IF NOT EXISTS incidents (
@@ -70,6 +72,8 @@ class MonitorEvent:
     cascade_latency_ms: int | None = None
     safety_bypassed: bool = False
     cost_estimate: float = 0.0
+    offloaded: bool = False
+    offload_reason: str = ""  # e.g., "deterministic", "local_compression", "git_analysis"
 
 
 @dataclass
@@ -103,8 +107,8 @@ class Store:
                (timestamp, session_id, event_type, source, user_text,
                 tool_calls, bash_commands, input_tokens, output_tokens,
                 tier_used, compression_ratio, cascade_latency_ms,
-                safety_bypassed, bucket, cost_estimate)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                safety_bypassed, bucket, cost_estimate, offloaded, offload_reason)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 event.timestamp,
                 event.session_id,
@@ -121,6 +125,8 @@ class Store:
                 int(event.safety_bypassed),
                 event.bucket,
                 event.cost_estimate,
+                int(event.offloaded),
+                event.offload_reason,
             ),
         )
         self._conn.commit()

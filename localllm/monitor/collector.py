@@ -95,6 +95,11 @@ def parse_session_lines(lines: list[str], session_file: str) -> list[MonitorEven
         output_tokens = input_tokens * 2  # rough estimate
         bucket = _classify_to_bucket(current_user_text, current_tools, current_bash_cmds, input_tokens)
         cost = _estimate_cost(input_tokens, output_tokens)
+
+        # Determine if this event was offloaded (local processing instead of Claude API)
+        offloaded = bucket in ("deterministic", "local_llm")
+        offload_reason = bucket if offloaded else ""
+
         events.append(MonitorEvent(
             timestamp=current_ts or datetime.now().isoformat(),
             session_id=current_session,
@@ -107,6 +112,8 @@ def parse_session_lines(lines: list[str], session_file: str) -> list[MonitorEven
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cost_estimate=cost,
+            offloaded=offloaded,
+            offload_reason=offload_reason,
         ))
 
     for line in lines:

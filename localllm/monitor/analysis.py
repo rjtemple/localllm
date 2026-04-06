@@ -170,6 +170,69 @@ DETECTORS = [
 ]
 
 
+def compute_offloading_stats(store: Store, window: timedelta = timedelta(days=1)) -> dict:
+    """Compute what % of work was offloaded to local models vs sent to Claude."""
+    now = datetime.now()
+    start = (now - window).isoformat()
+    end = now.isoformat()
+
+    events = store.query_events(start=start, end=end, limit=10000)
+    if not events:
+        return {
+            "total_events": 0,
+            "offloaded_events": 0,
+            "offload_percentage": 0.0,
+            "total_input_tokens": 0,
+            "offloaded_input_tokens": 0,
+            "total_cost": 0.0,
+            "offloaded_cost": 0.0,
+            "cost_saved": 0.0,
+            "breakdown": {
+                "deterministic": 0,
+                "local_llm": 0,
+                "claude": 0,
+            },
+        }
+
+    def is_offloaded(e):
+        """Check if event was offloaded (handle SQLite int vs bool)."""
+        offloaded = e.get("offloaded", False)
+        if isinstance(offloaded, int):
+            return offloaded == 1
+        return bool(offloaded)
+
+    total_events = len(events)
+    offloaded_events = sum(1 for e in events if is_offloaded(e))
+    total_input_tokens = sum(e.get("input_tokens", 0) for e in events)
+    offloaded_input_tokens = sum(
+        e.get("input_tokens", 0) for e in events if is_offloaded(e)
+    )
+    total_cost = sum(e.get("cost_estimate", 0) for e in events)
+    offloaded_cost = sum(
+        e.get("cost_estimate", 0) for e in events if is_offloaded(e)
+    )
+
+    # Breakdown by category
+    breakdown = Counter(e.get("bucket", "unknown") for e in events)
+
+    return {
+        "total_events": total_events,
+        "offloaded_events": offloaded_events,
+        "offload_percentage": (offloaded_events / total_events * 100) if total_events > 0 else 0.0,
+        "total_input_tokens": total_input_tokens,
+        "offloaded_input_tokens": offloaded_input_tokens,
+        "offload_token_percentage": (
+            (offloaded_input_tokens / total_input_tokens * 100)
+            if total_input_tokens > 0
+            else 0.0
+        ),
+        "total_cost": total_cost,
+        "offloaded_cost": offloaded_cost,
+        "cost_saved": offloaded_cost,  # rough estimate: local processing cost is ~$0
+        "breakdown": dict(breakdown),
+    }
+
+
 def run_detectors(store: Store) -> list[Incident]:
     """Run all registered detectors and persist new incidents."""
     all_incidents = []
