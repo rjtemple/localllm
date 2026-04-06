@@ -22,7 +22,7 @@ LocalLLM hooks into Claude Code's `UserPromptSubmit` event. When you paste a lar
 ```
 You paste 4,000 tokens of log output
     ↓
-LocalLLM compresses to ~800 tokens via Ollama (free, instant)
+LocalLLM compresses to ~800 tokens via local models (free, instant)
     ↓
 Claude sees a dense summary instead of raw logs
     ↓
@@ -31,21 +31,36 @@ You save 80% of those input tokens
 
 It also hooks into `PreCompact` — when Claude Code compresses your conversation to stay within context limits, LocalLLM produces a domain-aware summary so critical decisions and code state survive compaction instead of being lost.
 
-### Tier Cascade
+### Intelligent Tier Cascade (Ollama + MLX)
 
 LocalLLM tries the fastest/cheapest model first, falling back through heavier tiers:
 
 ```
-Request → Gemma 4 E2B (2.3B, instant)
-              ↓ fail
-          Gemma 4 E4B (4.5B, fast)
-              ↓ fail
-          Qwen 3.5 35B via llama.cpp (heavy, accurate)
-              ↓ fail
-          Passthrough (original text, no savings but never blocks)
+Request
+  ↓
+Gemma 4 E2B (2.3B, Ollama, ~50ms) — great for fast filtering/classification
+  ↓ (if needed)
+Gemma 4 E4B (4.5B, Ollama, ~200ms) — solid for summarization/reformatting
+  ↓ (if needed)
+DeepSeek-R1-Distill-Qwen-32B (32B, MLX on Apple Silicon, ~3s) — complex reasoning
+  ↓ (if needed)
+Passthrough (original text, no savings but never blocks)
 ```
 
+Each tier is optimized for its tier:
+- **Fast (E2B)**: Classification, filtering, quick decisions
+- **Primary (E4B)**: Summarization, text reformatting, commit messages
+- **Heavy (DeepSeek-32B)**: Complex analysis, detailed code review, nuanced reasoning
+
 **It never blocks.** If every model is down, your prompt passes through unchanged. Worst case is zero savings, not a broken workflow.
+
+#### Performance Characteristics
+
+Typical token compression times on M3 Max:
+- **E2B**: 50–100ms per request (instant)
+- **E4B**: 150–300ms per request (very fast)
+- **DeepSeek-32B (MLX)**: 3–10s per request (accurate, slower)
+- **DeepSeek-R1 reasoning**: 30–60s with reasoning tokens (most accurate)
 
 ### Safety Gates
 
@@ -205,22 +220,27 @@ if localllm.should_preprocess(text):
 
 ## Configuration
 
-Config lives at `~/.config/localllm/config.yaml` (symlinked from repo):
+Config lives at `~/.config/localllm/config.yaml`:
 
 ```yaml
 tiers:
+  # Fast tier — for quick filtering/classification
   fast:
     model: "gemma4:e2b"
     endpoint: "http://localhost:11434"
     type: ollama
+  
+  # Primary tier — for summarization/reformatting
   primary:
     model: "gemma4:e4b"
     endpoint: "http://localhost:11434"
     type: ollama
+  
+  # Heavy tier — for complex reasoning/analysis
   heavy:
-    model: "Qwen3.5-35B-A3B-UD-IQ3_XXS"
-    endpoint: "http://localhost:8081"
-    type: llama_cpp
+    model: "mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit"
+    endpoint: "http://localhost:8080"
+    type: openai
 
 cascade_order: [fast, primary, heavy]
 
@@ -233,6 +253,25 @@ safety_bypass:
   - deploy|production|release
   - password|credential|secret|token
   - delete|drop|destroy|rm -rf
+```
+
+### Default Tiers (Ollama + MLX)
+
+- **fast**: Gemma 4 E2B (2.3B) via Ollama on localhost:11434
+- **primary**: Gemma 4 E4B (4.5B) via Ollama on localhost:11434
+- **heavy**: DeepSeek-R1-Distill-Qwen-32B (32B) via MLX on localhost:8080 (Apple Silicon)
+
+### Running the Services
+
+```bash
+# Start Ollama (serves fast + primary tiers)
+ollama serve &
+
+# Start MLX server (serves heavy tier) — auto-starts via launchd
+mlx-service.sh start
+
+# Or manually:
+./mlx.sh &
 ```
 
 ### Adding Tiers
