@@ -51,11 +51,38 @@ def compress(text: str | None):
 @cli.command()
 @click.option("--days", default=30, help="Number of days to analyze.")
 @click.option("--claude-dir", default=None, help="Path to ~/.claude directory.")
-def retrospective(days: int, claude_dir: str | None):
+@click.option("--demo", is_flag=True, help="Use synthetic demo data instead of real Claude sessions.")
+@click.option("--anonymize", is_flag=True, help="Anonymize user prompts for client presentations.")
+@click.option("--format", type=click.Choice(["text", "html"]), default="text", help="Output format.")
+@click.option("--output", "-o", default=None, help="Save to file (defaults to stdout for text, demo.html for HTML).")
+def retrospective(days: int, claude_dir: str | None, demo: bool, anonymize: bool, format: str, output: str | None):
     """Analyze Claude Code usage and show optimization opportunities."""
-    path = Path(claude_dir) if claude_dir else None
-    report = analyze(claude_dir=path, days=days)
-    click.echo(format_report(report))
+    if demo:
+        from localllm.retrospective import generate_demo_data, anonymize_report
+        report = generate_demo_data()
+        if anonymize:
+            report = anonymize_report(report)
+    else:
+        path = Path(claude_dir) if claude_dir else None
+        report = analyze(claude_dir=path, days=days)
+        if anonymize:
+            from localllm.retrospective import anonymize_report
+            report = anonymize_report(report)
+
+    if format == "html":
+        from localllm.retrospective import format_report_html
+        content = format_report_html(report)
+        if output is None:
+            output = "localllm_report.html"
+        Path(output).write_text(content)
+        click.echo(f"✓ Report saved to {output}")
+    else:
+        content = format_report(report)
+        if output:
+            Path(output).write_text(content)
+            click.echo(f"✓ Report saved to {output}")
+        else:
+            click.echo(content)
 
 
 @cli.command()

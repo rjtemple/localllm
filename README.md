@@ -162,12 +162,26 @@ python -m localllm.cli summarize "$(cat long-meeting-notes.txt)"
 # Compress for context injection
 echo "huge log output..." | python -m localllm.cli compress
 
-# Analyze your Claude usage
+# Analyze your Claude usage (with real session data)
 python -m localllm.cli retrospective --days 30
+
+# Demo mode — showcase LocalLLM without real data
+python -m localllm.cli retrospective --demo
+
+# Generate an HTML client report (anonymized)
+python -m localllm.cli retrospective --demo --anonymize --format html -o client_report.html
 
 # Launch the monitor dashboard
 python -m localllm.cli monitor
 ```
+
+#### Retrospective Options
+
+- `--days N` — Analyze last N days (default: 30)
+- `--demo` — Use synthetic demo data instead of real Claude sessions
+- `--anonymize` — Strip prompts for client presentations (shows only categories/patterns)
+- `--format text|html` — Output as text or styled HTML report
+- `--output FILE` — Save to file (text defaults to stdout, HTML defaults to `localllm_report.html`)
 
 ### Python API
 

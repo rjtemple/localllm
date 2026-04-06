@@ -343,6 +343,164 @@ def _estimate_cost(interactions: list[Interaction], model: str = "default") -> f
     return cost
 
 
+def generate_demo_data() -> RetrospectiveReport:
+    """Generate realistic synthetic data for demo purposes."""
+    import random
+
+    # Deterministic interactions
+    det_prompts = [
+        "git status",
+        "git log --oneline -5",
+        "git diff main",
+        "Find all TODO comments in src/",
+        "Search for usage of getUserById",
+        "List all Python files in tests/",
+        "Read the config file",
+        "Edit the README to update version",
+    ]
+
+    # Local LLM interactions
+    local_prompts = [
+        "Summarize this error log",
+        "Classify this support ticket",
+        "Write a commit message for these changes",
+        "Explain what this function does",
+        "Reformat this JSON output",
+        "Convert this CSV to JSON",
+        "Clean up these notes",
+        "Describe the issue in this stack trace",
+    ]
+
+    # Claude-required interactions
+    claude_prompts = [
+        "Design the auth architecture for a SaaS app",
+        "Review this code for security issues",
+        "Help debug this race condition",
+        "Architect a caching strategy",
+        "Design the database schema",
+        "Review this API design",
+        "Help plan the refactoring",
+        "Debug this integration test failure",
+    ]
+
+    det_tools = [("Bash", ["git status"]), ("Glob", []), ("Grep", []), ("Read", [])]
+    deterministic = []
+    for i in range(25):
+        prompt = random.choice(det_prompts)
+        tool, bash = random.choice(det_tools)
+        deterministic.append(Interaction(
+            timestamp=(datetime.now() - timedelta(days=random.randint(0, 29))).isoformat(),
+            session_id=f"demo-session-{random.randint(1, 10)}",
+            user_text=prompt,
+            tool_calls=[tool],
+            bash_commands=bash,
+            estimated_input_tokens=random.randint(100, 500),
+            estimated_output_tokens=random.randint(50, 300),
+            bucket="deterministic",
+        ))
+
+    local_llm = []
+    for i in range(30):
+        prompt = random.choice(local_prompts)
+        local_llm.append(Interaction(
+            timestamp=(datetime.now() - timedelta(days=random.randint(0, 29))).isoformat(),
+            session_id=f"demo-session-{random.randint(1, 10)}",
+            user_text=prompt,
+            tool_calls=[],
+            bash_commands=[],
+            estimated_input_tokens=random.randint(300, 2000),
+            estimated_output_tokens=random.randint(200, 1000),
+            bucket="local_llm",
+        ))
+
+    claude_required = []
+    for i in range(45):
+        prompt = random.choice(claude_prompts)
+        claude_required.append(Interaction(
+            timestamp=(datetime.now() - timedelta(days=random.randint(0, 29))).isoformat(),
+            session_id=f"demo-session-{random.randint(1, 10)}",
+            user_text=prompt,
+            tool_calls=["LSP", "Agent"],
+            bash_commands=[],
+            estimated_input_tokens=random.randint(2000, 5000),
+            estimated_output_tokens=random.randint(1000, 3000),
+            bucket="claude",
+        ))
+
+    report = RetrospectiveReport(
+        days_analyzed=30,
+        sessions_analyzed=10,
+        total_interactions=100,
+        deterministic=deterministic,
+        local_llm=local_llm,
+        claude_required=claude_required,
+    )
+
+    # Extract patterns
+    for interaction in deterministic:
+        pattern = _extract_deterministic_pattern(interaction)
+        report.deterministic_patterns[pattern] += 1
+
+    for interaction in local_llm:
+        pattern = _extract_local_llm_pattern(interaction)
+        report.local_llm_patterns[pattern] += 1
+
+    return report
+
+
+def anonymize_report(report: RetrospectiveReport) -> RetrospectiveReport:
+    """Create an anonymized copy of the report for client presentations."""
+    # Create a copy
+    anon = RetrospectiveReport(
+        days_analyzed=report.days_analyzed,
+        sessions_analyzed=report.sessions_analyzed,
+        total_interactions=report.total_interactions,
+        deterministic=[
+            Interaction(
+                timestamp=i.timestamp,
+                session_id=f"SESSION-{hash(i.session_id) % 10000}",
+                user_text=f"[Deterministic operation]",
+                tool_calls=i.tool_calls,
+                bash_commands=[],
+                estimated_input_tokens=i.estimated_input_tokens,
+                estimated_output_tokens=i.estimated_output_tokens,
+                bucket=i.bucket,
+            )
+            for i in report.deterministic
+        ],
+        local_llm=[
+            Interaction(
+                timestamp=i.timestamp,
+                session_id=f"SESSION-{hash(i.session_id) % 10000}",
+                user_text=f"[Local LLM operation]",
+                tool_calls=i.tool_calls,
+                bash_commands=[],
+                estimated_input_tokens=i.estimated_input_tokens,
+                estimated_output_tokens=i.estimated_output_tokens,
+                bucket=i.bucket,
+            )
+            for i in report.local_llm
+        ],
+        claude_required=[
+            Interaction(
+                timestamp=i.timestamp,
+                session_id=f"SESSION-{hash(i.session_id) % 10000}",
+                user_text=f"[Claude-required reasoning]",
+                tool_calls=i.tool_calls,
+                bash_commands=[],
+                estimated_input_tokens=i.estimated_input_tokens,
+                estimated_output_tokens=i.estimated_output_tokens,
+                bucket=i.bucket,
+            )
+            for i in report.claude_required
+        ],
+        deterministic_patterns=report.deterministic_patterns.copy(),
+        local_llm_patterns=report.local_llm_patterns.copy(),
+        api_cost_actual=report.api_cost_actual,
+    )
+    return anon
+
+
 def format_report(report: RetrospectiveReport) -> str:
     """Format the report as a human-readable string."""
     lines = []
@@ -394,3 +552,200 @@ def format_report(report: RetrospectiveReport) -> str:
         lines.append(f"API Usage (from Anthropic): ${report.api_cost_actual:.2f} actual")
 
     return "\n".join(lines)
+
+
+def format_report_html(report: RetrospectiveReport) -> str:
+    """Format the report as an HTML document for client presentations."""
+    n_det = len(report.deterministic)
+    n_llm = len(report.local_llm)
+    n_claude = len(report.claude_required)
+    total = report.total_interactions
+
+    cost_det = _estimate_cost(report.deterministic)
+    cost_llm = _estimate_cost(report.local_llm)
+    cost_claude = _estimate_cost(report.claude_required)
+    savings = cost_det + cost_llm
+    total_cost = cost_det + cost_llm + cost_claude
+
+    det_pct = (n_det * 100 // total) if total > 0 else 0
+    llm_pct = (n_llm * 100 // total) if total > 0 else 0
+    claude_pct = (n_claude * 100 // total) if total > 0 else 0
+    savings_pct = int(savings * 100 / total_cost) if total_cost > 0 else 0
+
+    deterministic_list = "".join(
+        f"<li>{pattern} — {count} occurrences</li>"
+        for pattern, count in report.deterministic_patterns.most_common(5)
+    )
+    local_llm_list = "".join(
+        f"<li>{pattern} — {count} occurrences</li>"
+        for pattern, count in report.local_llm_patterns.most_common(5)
+    )
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LocalLLM Retrospective Report</title>
+    <style>
+        body {{
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            color: #333;
+            background: #f5f5f5;
+            margin: 0;
+            padding: 20px;
+        }}
+        .container {{
+            max-width: 900px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 8px;
+            padding: 40px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }}
+        h1 {{
+            color: #1a73e8;
+            margin-top: 0;
+        }}
+        h2 {{
+            color: #34a853;
+            margin-top: 30px;
+            border-bottom: 2px solid #34a853;
+            padding-bottom: 10px;
+        }}
+        .metrics {{
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 20px;
+            margin: 20px 0;
+        }}
+        .metric {{
+            background: #f9f9f9;
+            padding: 15px;
+            border-radius: 4px;
+            border-left: 4px solid #1a73e8;
+        }}
+        .metric.saving {{
+            border-left-color: #34a853;
+        }}
+        .metric-label {{
+            font-size: 12px;
+            color: #666;
+            text-transform: uppercase;
+        }}
+        .metric-value {{
+            font-size: 24px;
+            font-weight: bold;
+            color: #1a73e8;
+            margin: 5px 0;
+        }}
+        .metric.saving .metric-value {{
+            color: #34a853;
+        }}
+        .breakdown {{
+            margin: 20px 0;
+        }}
+        .bucket {{
+            margin: 15px 0;
+            padding: 12px;
+            background: #f0f7ff;
+            border-radius: 4px;
+        }}
+        .bucket-title {{
+            font-weight: bold;
+            color: #1a73e8;
+        }}
+        .bucket-stats {{
+            font-size: 14px;
+            color: #666;
+            margin-top: 5px;
+        }}
+        .savings-card {{
+            background: linear-gradient(135deg, #34a853, #0d9f4f);
+            color: white;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+            text-align: center;
+        }}
+        .savings-amount {{
+            font-size: 32px;
+            font-weight: bold;
+            margin: 10px 0;
+        }}
+        .savings-pct {{
+            font-size: 18px;
+            opacity: 0.9;
+        }}
+        ul {{
+            margin: 10px 0;
+            padding-left: 20px;
+        }}
+        li {{
+            margin: 5px 0;
+            font-size: 14px;
+        }}
+        .footer {{
+            margin-top: 40px;
+            padding-top: 20px;
+            border-top: 1px solid #eee;
+            font-size: 12px;
+            color: #999;
+        }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>LocalLLM Retrospective Report</h1>
+        <p>Analysis period: <strong>{report.days_analyzed} days</strong> | Sessions: <strong>{report.sessions_analyzed}</strong> | Interactions: <strong>{report.total_interactions}</strong></p>
+
+        <h2>Usage Breakdown</h2>
+        <div class="breakdown">
+            <div class="bucket">
+                <div class="bucket-title">🤖 Deterministic Work</div>
+                <div class="bucket-stats">{n_det} interactions ({det_pct}%) — ~${cost_det:.2f} potential savings</div>
+                <p style="font-size: 12px; margin: 5px 0; color: #666;">Can be automated with Python scripts</p>
+            </div>
+            <div class="bucket">
+                <div class="bucket-title">🏠 Local LLM Work</div>
+                <div class="bucket-stats">{n_llm} interactions ({llm_pct}%) — ~${cost_llm:.2f} potential savings</div>
+                <p style="font-size: 12px; margin: 5px 0; color: #666;">Can run on local models (Ollama, llama.cpp)</p>
+            </div>
+            <div class="bucket">
+                <div class="bucket-title">✨ Claude-Required Work</div>
+                <div class="bucket-stats">{n_claude} interactions ({claude_pct}%) — ~${cost_claude:.2f}</div>
+                <p style="font-size: 12px; margin: 5px 0; color: #666;">Worth the cost — architecture, complex reasoning, security</p>
+            </div>
+        </div>
+
+        <div class="savings-card">
+            <div class="savings-pct">Potential Monthly Savings</div>
+            <div class="savings-amount">${savings:.2f}</div>
+            <div class="savings-pct">{savings_pct}% reduction</div>
+        </div>
+
+        <h2>Optimization Opportunities</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 30px;">
+            <div>
+                <h3 style="color: #ea4335; margin-top: 0;">Automate Deterministic Tasks</h3>
+                <p style="color: #666; font-size: 14px;">Replace with Python scripts or shell commands</p>
+                <ul>
+                    {deterministic_list if deterministic_list else "<li>No patterns found</li>"}
+                </ul>
+            </div>
+            <div>
+                <h3 style="color: #fbbc04; margin-top: 0;">Move to Local LLM</h3>
+                <p style="color: #666; font-size: 14px;">Run on Ollama or llama.cpp instead of Claude</p>
+                <ul>
+                    {local_llm_list if local_llm_list else "<li>No patterns found</li>"}
+                </ul>
+            </div>
+        </div>
+
+        <div class="footer">
+            <p>Report generated by LocalLLM — Save 50-60% on Claude API costs by routing work to where it actually belongs.</p>
+        </div>
+    </div>
+</body>
+</html>"""
+    return html
