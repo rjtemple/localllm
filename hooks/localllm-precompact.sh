@@ -4,6 +4,9 @@
 
 set -euo pipefail
 
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+export PYTHONPATH="${REPO_DIR}${PYTHONPATH:+:$PYTHONPATH}"
+
 INPUT=$(cat)
 TRANSCRIPT=$(echo "$INPUT" | python3 -c "
 import sys, json

@@ -192,11 +192,19 @@ body {
 .bucket-row:hover { background: var(--bg); }
 
 .bucket-color { width: 12px; height: 12px; border-radius: 3px; flex-shrink: 0; }
+.bucket-color.trivial { background: var(--green); }
+.bucket-color.simple { background: var(--blue); }
+.bucket-color.moderate { background: var(--yellow); }
+.bucket-color.complex { background: var(--purple); }
+.bucket-color.noise { background: var(--border); }
+/* Legacy compat */
 .bucket-color.deterministic { background: var(--green); }
 .bucket-color.local_llm { background: var(--blue); }
 .bucket-color.claude { background: var(--purple); }
 
-.bucket-name { font-size: 13px; flex: 1; }
+.bucket-info { flex: 1; }
+.bucket-name { font-size: 13px; }
+.bucket-desc { font-size: 10px; color: var(--text-dim); margin-top: 1px; }
 
 .bucket-count { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
@@ -308,20 +316,37 @@ body {
 
 .session-row:hover { border: 1px solid var(--border); margin: -1px; }
 
+.session-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+
 .session-id { font-family: monospace; color: var(--blue); width: 100px; overflow: hidden; text-overflow: ellipsis; }
 .session-time { color: var(--text-dim); width: 140px; }
-.session-interactions { width: 60px; text-align: right; }
-.session-cost { width: 60px; text-align: right; color: var(--yellow); }
+.session-interactions { width: 80px; text-align: right; }
+.session-cost { width: 70px; text-align: right; color: var(--yellow); }
 .session-bucket {
   padding: 2px 8px;
   border-radius: 3px;
   font-size: 11px;
   font-weight: 600;
+  width: 80px;
+  text-align: center;
 }
 
-.session-bucket.deterministic { background: var(--green-dim); color: var(--green); }
-.session-bucket.local_llm { background: var(--blue-dim); color: var(--blue); }
-.session-bucket.claude { background: rgba(188,140,255,0.15); color: var(--purple); }
+.session-bucket.trivial { background: var(--green-dim); color: var(--green); }
+.session-bucket.simple { background: var(--blue-dim); color: var(--blue); }
+.session-bucket.moderate { background: var(--yellow-dim); color: var(--yellow); }
+.session-bucket.complex { background: rgba(188,140,255,0.15); color: var(--purple); }
+.session-bucket.noise { background: rgba(48,54,61,0.5); color: var(--text-dim); }
 
 /* Session Detail Modal */
 .modal-overlay {
@@ -403,9 +428,11 @@ body {
   text-align: center;
 }
 
-.modal-event-bucket.deterministic { background: var(--green-dim); color: var(--green); }
-.modal-event-bucket.local_llm { background: var(--blue-dim); color: var(--blue); }
-.modal-event-bucket.claude { background: rgba(188,140,255,0.15); color: var(--purple); }
+.modal-event-bucket.trivial { background: var(--green-dim); color: var(--green); }
+.modal-event-bucket.simple { background: var(--blue-dim); color: var(--blue); }
+.modal-event-bucket.moderate { background: var(--yellow-dim); color: var(--yellow); }
+.modal-event-bucket.complex { background: rgba(188,140,255,0.15); color: var(--purple); }
+.modal-event-bucket.noise { background: rgba(48,54,61,0.5); color: var(--text-dim); }
 
 .modal-event-text { flex: 1; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -441,15 +468,20 @@ body {
         <div class="stat-value blue" id="statRequests">-</div>
       </div>
       <div class="stat">
-        <div class="stat-label">Tokens In</div>
-        <div class="stat-value" id="statTokens">-</div>
+        <div class="stat-label">Output Tokens</div>
+        <div class="stat-value" id="statTokensOut">-</div>
       </div>
       <div class="stat">
-        <div class="stat-label">Cost</div>
+        <div class="stat-label">Context Read</div>
+        <div class="stat-value" id="statCacheRead">-</div>
+        <div class="stat-delta" style="color:var(--text-dim)">cached @ 90% off</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Total Cost</div>
         <div class="stat-value red" id="statCost">-</div>
       </div>
       <div class="stat">
-        <div class="stat-label">Savings</div>
+        <div class="stat-label">Offloadable</div>
         <div class="stat-value green" id="statSavings">-</div>
       </div>
     </div>
@@ -478,11 +510,11 @@ body {
     </div>
   </div>
 
-  <!-- Incidents -->
+  <!-- Top Expensive -->
   <div class="panel">
-    <div class="panel-title">Incidents</div>
-    <div class="incident-list" id="incidentList">
-      <div class="empty-state">No incidents</div>
+    <div class="panel-title">Most Expensive Prompts</div>
+    <div class="incident-list" id="topExpensive">
+      <div class="empty-state">Loading...</div>
     </div>
   </div>
 
@@ -493,9 +525,9 @@ body {
       <svg id="timelineSvg"></svg>
     </div>
     <div class="timeline-legend">
-      <div class="legend-item"><div class="legend-swatch" style="background:var(--blue)"></div> Tokens</div>
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--blue)"></div> Output Tokens</div>
       <div class="legend-item"><div class="legend-swatch" style="background:var(--red)"></div> Cost</div>
-      <div class="legend-item"><div class="legend-swatch" style="background:var(--green)"></div> Savings</div>
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--green)"></div> Offloadable</div>
     </div>
   </div>
 
@@ -565,7 +597,8 @@ async function refreshStats() {
   const { start, end } = getTimeRange(currentWindow);
   const data = await fetchJSON(`/api/v1/metrics/realtime?window=${currentWindow === 'today' ? '24h' : currentWindow}`);
   document.getElementById('statRequests').textContent = fmt(data.total_requests || 0);
-  document.getElementById('statTokens').textContent = fmt(data.total_input_tokens || 0);
+  document.getElementById('statTokensOut').textContent = fmt(data.total_output_tokens || 0);
+  document.getElementById('statCacheRead').textContent = fmt(data.total_cache_read_tokens || 0);
   document.getElementById('statCost').textContent = fmtCost(data.total_cost || 0);
   document.getElementById('statSavings').textContent = fmtCost(data.savings_estimate || 0);
 }
@@ -595,17 +628,31 @@ async function refreshCascade() {
 async function refreshBuckets() {
   const { start, end } = getTimeRange(currentWindow);
   const data = await fetchJSON(`/api/v1/metrics/buckets?start=${start}&end=${end}`);
-  const buckets = [
-    { key: 'deterministic', label: 'Deterministic', data: data.deterministic },
-    { key: 'local_llm', label: 'Local LLM', data: data.local_llm },
-    { key: 'claude', label: 'Claude', data: data.claude },
-  ];
+
+  const bucketColors = {
+    trivial: '#3fb950', simple: '#58a6ff', moderate: '#d29922', complex: '#bc8cff', noise: '#30363d',
+  };
+  const bucketLabels = {
+    trivial: 'Trivial', simple: 'Simple', moderate: 'Moderate', complex: 'Complex', noise: 'Noise',
+  };
+  const bucketDescs = {
+    trivial: 'File reads, greps, git status — scriptable',
+    simple: 'Short answers, small Q&A — local LLM capable',
+    moderate: 'Multi-tool tasks, edits, focused analysis',
+    complex: 'Deep reasoning, agents, architecture',
+    noise: 'Session overhead, empty prompts',
+  };
+  // Show buckets in order, skip noise from donut
+  const displayOrder = ['trivial', 'simple', 'moderate', 'complex'];
+  const buckets = displayOrder
+    .filter(k => data[k])
+    .map(k => ({ key: k, label: bucketLabels[k] || k, data: data[k] }));
+
   const total = buckets.reduce((s, b) => s + (b.data?.count || 0), 0);
   document.getElementById('donutTotal').textContent = fmt(total);
 
   // Donut SVG
   const svg = document.getElementById('donut');
-  const colors = { deterministic: '#3fb950', local_llm: '#58a6ff', claude: '#bc8cff' };
   let html = '';
   if (total > 0) {
     const cx = 60, cy = 60, r = 48;
@@ -620,13 +667,13 @@ async function refreshBuckets() {
       const large = pct > 0.5 ? 1 : 0;
       const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
       const x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
+      const color = bucketColors[b.key] || '#8b949e';
       if (pct >= 0.999) {
-        html += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${colors[b.key]}" stroke-width="16"/>`;
+        html += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="16"/>`;
       } else {
-        html += `<path d="M${cx},${cy} L${x1},${y1} A${r},${r} 0 ${large} 1 ${x2},${y2} Z" fill="${colors[b.key]}" opacity="0.85"/>`;
+        html += `<path d="M${cx},${cy} L${x1},${y1} A${r},${r} 0 ${large} 1 ${x2},${y2} Z" fill="${color}" opacity="0.85"/>`;
       }
     }
-    // Inner circle to make it a donut
     html += `<circle cx="${cx}" cy="${cy}" r="32" fill="var(--surface)"/>`;
   } else {
     html = `<circle cx="60" cy="60" r="48" fill="none" stroke="var(--border)" stroke-width="16"/>`;
@@ -634,12 +681,18 @@ async function refreshBuckets() {
   }
   svg.innerHTML = html;
 
-  // Legend
+  // Legend — include all buckets including noise
+  const allBuckets = [...displayOrder, 'noise']
+    .filter(k => data[k])
+    .map(k => ({ key: k, label: bucketLabels[k] || k, data: data[k] }));
   const legend = document.getElementById('bucketLegend');
-  legend.innerHTML = buckets.map(b => `
+  legend.innerHTML = allBuckets.map(b => `
     <div class="bucket-row">
       <div class="bucket-color ${b.key}"></div>
-      <div class="bucket-name">${b.label}</div>
+      <div class="bucket-info">
+        <div class="bucket-name">${b.label}</div>
+        <div class="bucket-desc">${bucketDescs[b.key] || ''}</div>
+      </div>
       <div class="bucket-count">${b.data?.count || 0}</div>
       <div class="bucket-cost">${fmtCost(b.data?.cost || 0)}</div>
     </div>
@@ -648,29 +701,31 @@ async function refreshBuckets() {
 
 // ── Incidents ────────────────────────────────────────────────
 
-async function refreshIncidents() {
-  const data = await fetchJSON('/api/v1/incidents?status=open&limit=20');
-  const container = document.getElementById('incidentList');
+async function refreshTopExpensive() {
+  const { start, end } = getTimeRange(currentWindow);
+  const data = await fetchJSON(`/api/v1/metrics/top-expensive?start=${start}&end=${end}&limit=8`);
+  const container = document.getElementById('topExpensive');
   if (!data.length) {
-    container.innerHTML = '<div class="empty-state">No open incidents</div>';
+    container.innerHTML = '<div class="empty-state">No data for this period</div>';
     return;
   }
-  container.innerHTML = data.map(inc => {
-    const time = new Date(inc.timestamp).toLocaleTimeString();
+  const bucketStyle = {
+    complex:  'background:rgba(188,140,255,0.15);color:#bc8cff',
+    moderate: 'background:rgba(210,153,34,0.15);color:#d29922',
+    simple:   'background:rgba(88,166,255,0.15);color:#58a6ff',
+    trivial:  'background:rgba(63,185,80,0.15);color:#3fb950',
+  };
+  container.innerHTML = data.map(e => {
+    const cost = e.actual_cost || 0;
+    const text = (e.user_text || '').split('\\n')[0].slice(0, 80) || '(empty)';
     return `
       <div class="incident-row">
-        <span class="incident-severity ${inc.severity}">${inc.severity}</span>
-        <span class="incident-desc">${inc.description || inc.incident_type}</span>
-        <span class="incident-time">${time}</span>
-        <button class="incident-resolve" onclick="resolveIncident(${inc.id})">resolve</button>
+        <span class="incident-severity" style="${bucketStyle[e.bucket] || ''}">${e.bucket}</span>
+        <span class="incident-desc" title="${text.replace(/"/g, '&quot;')}">${text}</span>
+        <span class="incident-time" style="color:var(--yellow)">${fmtCost(cost)}</span>
       </div>
     `;
   }).join('');
-}
-
-async function resolveIncident(id) {
-  await fetch(API + `/api/v1/incidents/${id}/resolve`, { method: 'POST' });
-  refreshIncidents();
 }
 
 // ── Timeline ─────────────────────────────────────────────────
@@ -692,8 +747,8 @@ async function refreshTimeline() {
     return;
   }
 
-  const maxTokens = Math.max(...data.map(d => d.tokens), 1);
-  const maxCost = Math.max(...data.map(d => Math.max(d.cost, d.savings)), 0.01);
+  const maxTokens = Math.max(...data.map(d => d.output_tokens || 0), 1);
+  const maxCost = Math.max(...data.map(d => Math.max(d.cost || 0, d.offloadable || 0)), 0.01);
 
   function line(points, color) {
     if (points.length < 2) return '';
@@ -703,15 +758,15 @@ async function refreshTimeline() {
 
   const tokenPts = data.map((d, i) => ({
     x: pad.left + (i / (data.length - 1 || 1)) * plotW,
-    y: pad.top + plotH - (d.tokens / maxTokens) * plotH,
+    y: pad.top + plotH - ((d.output_tokens || 0) / maxTokens) * plotH,
   }));
   const costPts = data.map((d, i) => ({
     x: pad.left + (i / (data.length - 1 || 1)) * plotW,
-    y: pad.top + plotH - (d.cost / maxCost) * plotH,
+    y: pad.top + plotH - ((d.cost || 0) / maxCost) * plotH,
   }));
   const savingPts = data.map((d, i) => ({
     x: pad.left + (i / (data.length - 1 || 1)) * plotW,
-    y: pad.top + plotH - (d.savings / maxCost) * plotH,
+    y: pad.top + plotH - ((d.offloadable || 0) / maxCost) * plotH,
   }));
 
   // Axes
@@ -723,15 +778,34 @@ async function refreshTimeline() {
   html += `<text x="${pad.left-4}" y="${pad.top+8}" text-anchor="end" fill="var(--text-dim)" font-size="10">${fmt(maxTokens)}</text>`;
   html += `<text x="${pad.left-4}" y="${pad.top+plotH}" text-anchor="end" fill="var(--text-dim)" font-size="10">0</text>`;
 
-  // X labels (first, mid, last)
+  // X labels — adaptive format based on interval
   if (data.length > 0) {
-    const fmtTime = ts => { const d = new Date(ts); return d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); };
-    html += `<text x="${pad.left}" y="${h-4}" text-anchor="start" fill="var(--text-dim)" font-size="10">${fmtTime(data[0].ts)}</text>`;
-    if (data.length > 2) {
-      const mid = Math.floor(data.length / 2);
-      html += `<text x="${pad.left + plotW/2}" y="${h-4}" text-anchor="middle" fill="var(--text-dim)" font-size="10">${fmtTime(data[mid].ts)}</text>`;
+    const isDaily = interval === 'day';
+    const fmtLabel = ts => {
+      if (isDaily) {
+        // ts is "YYYY-MM-DD" — parse and show "Mar 16" style
+        const parts = ts.split('-');
+        const d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
+        return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      }
+      // ts is "YYYY-MM-DDTHH:00:00" — show "3pm" or "Mar 16 3pm" depending on span
+      const d = new Date(ts);
+      const spanDays = (new Date(end) - new Date(start)) / 86400000;
+      if (spanDays > 1.5) {
+        return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' +
+               d.toLocaleTimeString([], { hour: 'numeric' });
+      }
+      return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    };
+
+    // Show ~5 evenly spaced labels to avoid clutter
+    const labelCount = Math.min(data.length, 5);
+    for (let li = 0; li < labelCount; li++) {
+      const idx = Math.round(li * (data.length - 1) / (labelCount - 1 || 1));
+      const xPos = pad.left + (idx / (data.length - 1 || 1)) * plotW;
+      const anchor = li === 0 ? 'start' : li === labelCount - 1 ? 'end' : 'middle';
+      html += `<text x="${xPos}" y="${h-4}" text-anchor="${anchor}" fill="var(--text-dim)" font-size="10">${fmtLabel(data[idx].ts)}</text>`;
     }
-    html += `<text x="${pad.left+plotW}" y="${h-4}" text-anchor="end" fill="var(--text-dim)" font-size="10">${fmtTime(data[data.length-1].ts)}</text>`;
   }
 
   html += line(tokenPts, 'var(--blue)');
@@ -751,9 +825,17 @@ async function refreshSessions() {
     container.innerHTML = '<div class="empty-state">No sessions in this period</div>';
     return;
   }
-  container.innerHTML = data.slice(0, 20).map(s => {
+  const header = `
+    <div class="session-header">
+      <div class="session-id">Session</div>
+      <div class="session-time">Started</div>
+      <div class="session-interactions">Prompts</div>
+      <div class="session-cost">Cost</div>
+      <div class="session-bucket" style="background:none;color:var(--text-dim)">Type</div>
+    </div>`;
+  const rows = data.slice(0, 20).map(s => {
     const time = new Date(s.start).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    const bucket = s.top_bucket || 'claude';
+    const bucket = s.top_bucket || 'moderate';
     const sid = s.session_id || '';
     return `
       <div class="session-row" onclick="showSession('${sid}')">
@@ -765,6 +847,7 @@ async function refreshSessions() {
       </div>
     `;
   }).join('');
+  container.innerHTML = header + rows;
 }
 
 // ── Session Detail ───────────────────────────────────────────
@@ -790,8 +873,8 @@ async function showSession(sessionId) {
       <div class="modal-stat-value" style="color:var(--red)">${fmtCost(summary.cost || 0)}</div>
     </div>
     <div>
-      <div class="modal-stat-label">Savings</div>
-      <div class="modal-stat-value" style="color:var(--green)">${fmtCost(summary.savings || 0)}</div>
+      <div class="modal-stat-label">Offloadable</div>
+      <div class="modal-stat-value" style="color:var(--green)">${fmtCost(summary.offloadable || 0)}</div>
     </div>
     ${Object.entries(buckets).map(([k, v]) => `
       <div>
@@ -810,13 +893,15 @@ async function showSession(sessionId) {
     eventsEl.innerHTML = events.map(e => {
       const time = new Date(e.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const text = e.user_text || e.event_type;
+      const tokens = (e.actual_input_tokens || 0) + (e.actual_output_tokens || 0) + (e.cache_read_tokens || 0);
+      const cost = e.actual_cost || e.cost_estimate || 0;
       return `
         <div class="modal-event">
           <div class="modal-event-time">${time}</div>
           <div class="modal-event-bucket ${e.bucket}">${e.bucket}</div>
           <div class="modal-event-text" title="${text.replace(/"/g, '&quot;')}">${text}</div>
-          <div class="modal-event-tokens">${fmt(e.input_tokens)} tok</div>
-          <div class="modal-event-cost">${fmtCost(e.cost_estimate || 0)}</div>
+          <div class="modal-event-tokens">${fmt(tokens)} tok</div>
+          <div class="modal-event-cost">${fmtCost(cost)}</div>
         </div>
       `;
     }).join('');
@@ -843,13 +928,14 @@ document.addEventListener('keydown', e => {
 
 function connectStream() {
   const es = new EventSource(API + '/api/v1/stream');
-  es.addEventListener('metrics', e => {
-    const data = JSON.parse(e.data);
-    document.getElementById('statRequests').textContent = fmt(data.total_requests || 0);
-    document.getElementById('statTokens').textContent = fmt(data.total_input_tokens || 0);
-    document.getElementById('statCost').textContent = fmtCost(data.total_cost || 0);
-    document.getElementById('statSavings').textContent = fmtCost(data.savings_estimate || 0);
+  let sseRefreshTimer = null;
+  es.addEventListener('events', e => {
+    // New events arrived — debounce refresh to avoid hammering
+    if (sseRefreshTimer) clearTimeout(sseRefreshTimer);
+    sseRefreshTimer = setTimeout(() => refreshAll(), 2000);
   });
+  // Ignore the SSE 'metrics' event — it uses a fixed 1h window
+  // that would stomp the user's selected time range.
   es.onerror = () => {
     es.close();
     setTimeout(connectStream, 5000);
@@ -863,7 +949,7 @@ async function refreshAll() {
     refreshStats(),
     refreshCascade(),
     refreshBuckets(),
-    refreshIncidents(),
+    refreshTopExpensive(),
     refreshTimeline(),
     refreshSessions(),
   ]);
@@ -873,9 +959,8 @@ async function refreshAll() {
 refreshAll();
 connectStream();
 
-// Periodic refresh (cascade health + incidents)
+// Periodic refresh
 setInterval(refreshCascade, 30000);
-setInterval(refreshIncidents, 15000);
 </script>
 </body>
 </html>

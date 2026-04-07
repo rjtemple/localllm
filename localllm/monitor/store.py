@@ -28,7 +28,16 @@ CREATE TABLE IF NOT EXISTS events (
     bucket            TEXT NOT NULL,
     cost_estimate     REAL DEFAULT 0.0,
     offloaded         INTEGER DEFAULT 0,
-    offload_reason    TEXT
+    offload_reason    TEXT,
+    -- v2: actual API usage fields
+    actual_input_tokens     INTEGER DEFAULT 0,
+    actual_output_tokens    INTEGER DEFAULT 0,
+    cache_read_tokens       INTEGER DEFAULT 0,
+    cache_create_tokens     INTEGER DEFAULT 0,
+    model                   TEXT DEFAULT '',
+    tool_call_count         INTEGER DEFAULT 0,
+    has_agent_calls         INTEGER DEFAULT 0,
+    actual_cost             REAL DEFAULT 0.0
 );
 
 CREATE TABLE IF NOT EXISTS incidents (
@@ -61,7 +70,7 @@ class MonitorEvent:
     session_id: str
     event_type: str  # prompt, tool_use, compression, bypass
     source: str  # session_file, hook
-    bucket: str  # deterministic, local_llm, claude
+    bucket: str  # trivial, simple, moderate, complex
     user_text: str = ""
     tool_calls: list[str] = field(default_factory=list)
     bash_commands: list[str] = field(default_factory=list)
@@ -73,7 +82,16 @@ class MonitorEvent:
     safety_bypassed: bool = False
     cost_estimate: float = 0.0
     offloaded: bool = False
-    offload_reason: str = ""  # e.g., "deterministic", "local_compression", "git_analysis"
+    offload_reason: str = ""
+    # v2: actual API usage
+    actual_input_tokens: int = 0
+    actual_output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_create_tokens: int = 0
+    model: str = ""
+    tool_call_count: int = 0
+    has_agent_calls: bool = False
+    actual_cost: float = 0.0
 
 
 @dataclass
@@ -95,6 +113,34 @@ class Store:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        self._migrate_v2()
+
+    def _migrate_v2(self):
+        """Add v2 columns if they don't exist (safe to run multiple times)."""
+        existing = {
+            row[1]
+            for row in self._conn.execute("PRAGMA table_info(events)").fetchall()
+        }
+        new_cols = [
+            ("actual_input_tokens", "INTEGER DEFAULT 0"),
+            ("actual_output_tokens", "INTEGER DEFAULT 0"),
+            ("cache_read_tokens", "INTEGER DEFAULT 0"),
+            ("cache_create_tokens", "INTEGER DEFAULT 0"),
+            ("model", "TEXT DEFAULT ''"),
+            ("tool_call_count", "INTEGER DEFAULT 0"),
+            ("has_agent_calls", "INTEGER DEFAULT 0"),
+            ("actual_cost", "REAL DEFAULT 0.0"),
+        ]
+        for col_name, col_type in new_cols:
+            if col_name not in existing:
+                self._conn.execute(f"ALTER TABLE events ADD COLUMN {col_name} {col_type}")
+        self._conn.commit()
+
+    def clear_events(self):
+        """Drop all events and file positions (for rebackfill)."""
+        self._conn.execute("DELETE FROM events")
+        self._conn.execute("DELETE FROM file_positions")
+        self._conn.commit()
 
     def close(self):
         self._conn.close()
@@ -107,8 +153,11 @@ class Store:
                (timestamp, session_id, event_type, source, user_text,
                 tool_calls, bash_commands, input_tokens, output_tokens,
                 tier_used, compression_ratio, cascade_latency_ms,
-                safety_bypassed, bucket, cost_estimate, offloaded, offload_reason)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                safety_bypassed, bucket, cost_estimate, offloaded, offload_reason,
+                actual_input_tokens, actual_output_tokens, cache_read_tokens,
+                cache_create_tokens, model, tool_call_count, has_agent_calls,
+                actual_cost)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 event.timestamp,
                 event.session_id,
@@ -127,6 +176,14 @@ class Store:
                 event.cost_estimate,
                 int(event.offloaded),
                 event.offload_reason,
+                event.actual_input_tokens,
+                event.actual_output_tokens,
+                event.cache_read_tokens,
+                event.cache_create_tokens,
+                event.model,
+                event.tool_call_count,
+                int(event.has_agent_calls),
+                event.actual_cost,
             ),
         )
         self._conn.commit()
@@ -166,9 +223,10 @@ class Store:
         row = self._conn.execute(
             """SELECT
                  COUNT(*) as total_requests,
-                 COALESCE(SUM(input_tokens), 0) as total_input_tokens,
-                 COALESCE(SUM(output_tokens), 0) as total_output_tokens,
-                 COALESCE(SUM(cost_estimate), 0.0) as total_cost,
+                 COALESCE(SUM(actual_input_tokens), 0) as total_input_tokens,
+                 COALESCE(SUM(actual_output_tokens), 0) as total_output_tokens,
+                 COALESCE(SUM(cache_read_tokens), 0) as total_cache_read_tokens,
+                 COALESCE(SUM(actual_cost), 0.0) as total_cost,
                  SUM(CASE WHEN tier_used IS NOT NULL AND tier_used != 'passthrough'
                      THEN 1 ELSE 0 END) as compressions,
                  AVG(CASE WHEN compression_ratio IS NOT NULL
@@ -183,8 +241,9 @@ class Store:
         buckets = self._conn.execute(
             """SELECT bucket,
                  COUNT(*) as count,
-                 COALESCE(SUM(input_tokens), 0) as tokens,
-                 COALESCE(SUM(cost_estimate), 0.0) as cost
+                 COALESCE(SUM(actual_input_tokens), 0) as input_tokens,
+                 COALESCE(SUM(actual_output_tokens), 0) as output_tokens,
+                 COALESCE(SUM(actual_cost), 0.0) as cost
                FROM events
                WHERE timestamp >= ? AND timestamp <= ?
                GROUP BY bucket""",
@@ -192,11 +251,11 @@ class Store:
         ).fetchall()
         result["buckets"] = {r["bucket"]: dict(r) for r in buckets}
 
-        # Savings estimate: cost of deterministic + local_llm buckets
+        # Savings estimate: cost of trivial + simple buckets (could be handled cheaper)
         savings = sum(
             r["cost"]
             for r in buckets
-            if r["bucket"] in ("deterministic", "local_llm")
+            if r["bucket"] in ("trivial", "simple")
         )
         result["savings_estimate"] = savings
         return result
@@ -215,10 +274,11 @@ class Store:
             f"""SELECT
                  {group_expr} as ts,
                  COUNT(*) as requests,
-                 COALESCE(SUM(input_tokens), 0) as tokens,
-                 COALESCE(SUM(cost_estimate), 0.0) as cost,
-                 COALESCE(SUM(CASE WHEN bucket IN ('deterministic','local_llm')
-                     THEN cost_estimate ELSE 0 END), 0.0) as savings
+                 COALESCE(SUM(actual_input_tokens), 0) as input_tokens,
+                 COALESCE(SUM(actual_output_tokens), 0) as output_tokens,
+                 COALESCE(SUM(actual_cost), 0.0) as cost,
+                 COALESCE(SUM(CASE WHEN bucket IN ('trivial','simple')
+                     THEN actual_cost ELSE 0 END), 0.0) as offloadable
                FROM events
                WHERE timestamp >= ? AND timestamp <= ?
                GROUP BY ts
@@ -233,10 +293,11 @@ class Store:
                  session_id,
                  MIN(timestamp) as start,
                  MAX(timestamp) as end,
-                 COUNT(*) as interactions,
-                 COALESCE(SUM(cost_estimate), 0.0) as cost,
+                 SUM(CASE WHEN bucket != 'noise' THEN 1 ELSE 0 END) as interactions,
+                 COALESCE(SUM(actual_cost), 0.0) as cost,
                  (SELECT bucket FROM events e2
                   WHERE e2.session_id = events.session_id
+                    AND e2.bucket != 'noise'
                   GROUP BY bucket ORDER BY COUNT(*) DESC LIMIT 1) as top_bucket
                FROM events
                WHERE timestamp >= ? AND timestamp <= ?

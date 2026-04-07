@@ -136,24 +136,53 @@ def create_app(store: Store) -> FastAPI:
         events = store.query_events(session_id=session_id, limit=5000)
         buckets = {}
         total_cost = 0.0
-        total_savings = 0.0
         for e in events:
             b = e["bucket"]
-            buckets.setdefault(b, {"count": 0, "tokens": 0, "cost": 0.0})
+            buckets.setdefault(b, {"count": 0, "input_tokens": 0, "output_tokens": 0, "cost": 0.0})
             buckets[b]["count"] += 1
-            buckets[b]["tokens"] += e["input_tokens"]
-            buckets[b]["cost"] += e["cost_estimate"]
-            total_cost += e["cost_estimate"]
-            if b in ("deterministic", "local_llm"):
-                total_savings += e["cost_estimate"]
+            buckets[b]["input_tokens"] += e.get("actual_input_tokens", 0) or e.get("input_tokens", 0)
+            buckets[b]["output_tokens"] += e.get("actual_output_tokens", 0) or e.get("output_tokens", 0)
+            cost = e.get("actual_cost", 0) or e.get("cost_estimate", 0)
+            buckets[b]["cost"] += cost
+            total_cost += cost
+        offloadable = sum(
+            buckets.get(b, {}).get("cost", 0)
+            for b in ("trivial", "simple")
+        )
         return {
             "events": events,
             "summary": {
                 "buckets": buckets,
-                "cost": total_cost,
-                "savings": total_savings,
+                "cost": round(total_cost, 2),
+                "offloadable": round(offloadable, 2),
             },
         }
+
+    # ── Top Expensive ──────────────────────────────────────────
+
+    @app.get("/api/v1/metrics/top-expensive")
+    async def top_expensive(
+        start: str = Query(default=None),
+        end: str = Query(default=None),
+        limit: int = 10,
+    ):
+        now = datetime.now()
+        if not start:
+            start = now.replace(hour=0, minute=0, second=0).isoformat()
+        if not end:
+            end = now.isoformat()
+        rows = store._conn.execute(
+            """SELECT timestamp, session_id, bucket, user_text,
+                      actual_input_tokens, actual_output_tokens,
+                      cache_read_tokens, actual_cost
+               FROM events
+               WHERE timestamp >= ? AND timestamp <= ?
+                 AND bucket != 'noise'
+               ORDER BY actual_cost DESC
+               LIMIT ?""",
+            (start, end, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     # ── Ingest (hook sidecar) ───────────────────────────────────
 
@@ -186,17 +215,20 @@ def create_app(store: Store) -> FastAPI:
 
     @app.get("/api/v1/retrospective")
     async def retrospective(days: int = 30):
-        from localllm.retrospective import analyze
+        from localllm.retrospective import analyze, _estimate_cost
         report = analyze(days=days)
         return {
             "days_analyzed": report.days_analyzed,
             "sessions_analyzed": report.sessions_analyzed,
             "total_interactions": report.total_interactions,
-            "deterministic": len(report.deterministic),
-            "local_llm": len(report.local_llm),
-            "claude_required": len(report.claude_required),
-            "deterministic_patterns": dict(report.deterministic_patterns),
-            "local_llm_patterns": dict(report.local_llm_patterns),
+            "trivial": len(report.trivial),
+            "simple": len(report.simple),
+            "moderate": len(report.moderate),
+            "complex": len(report.complex),
+            "cost_trivial": round(_estimate_cost(report.trivial), 2),
+            "cost_simple": round(_estimate_cost(report.simple), 2),
+            "cost_moderate": round(_estimate_cost(report.moderate), 2),
+            "cost_complex": round(_estimate_cost(report.complex), 2),
         }
 
     # ── SSE Stream ──────────────────────────────────────────────

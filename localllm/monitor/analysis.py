@@ -171,7 +171,7 @@ DETECTORS = [
 
 
 def compute_offloading_stats(store: Store, window: timedelta = timedelta(days=1)) -> dict:
-    """Compute what % of work was offloaded to local models vs sent to Claude."""
+    """Compute usage breakdown by complexity bucket with actual costs."""
     now = datetime.now()
     start = (now - window).isoformat()
     end = now.isoformat()
@@ -180,56 +180,43 @@ def compute_offloading_stats(store: Store, window: timedelta = timedelta(days=1)
     if not events:
         return {
             "total_events": 0,
-            "offloaded_events": 0,
-            "offload_percentage": 0.0,
             "total_input_tokens": 0,
-            "offloaded_input_tokens": 0,
+            "total_output_tokens": 0,
             "total_cost": 0.0,
-            "offloaded_cost": 0.0,
-            "cost_saved": 0.0,
-            "breakdown": {
-                "deterministic": 0,
-                "local_llm": 0,
-                "claude": 0,
-            },
+            "offloadable_cost": 0.0,
+            "breakdown": {},
         }
 
-    def is_offloaded(e):
-        """Check if event was offloaded (handle SQLite int vs bool)."""
-        offloaded = e.get("offloaded", False)
-        if isinstance(offloaded, int):
-            return offloaded == 1
-        return bool(offloaded)
-
     total_events = len(events)
-    offloaded_events = sum(1 for e in events if is_offloaded(e))
-    total_input_tokens = sum(e.get("input_tokens", 0) for e in events)
-    offloaded_input_tokens = sum(
-        e.get("input_tokens", 0) for e in events if is_offloaded(e)
-    )
-    total_cost = sum(e.get("cost_estimate", 0) for e in events)
-    offloaded_cost = sum(
-        e.get("cost_estimate", 0) for e in events if is_offloaded(e)
-    )
+    total_input = sum(e.get("actual_input_tokens", 0) or e.get("input_tokens", 0) for e in events)
+    total_output = sum(e.get("actual_output_tokens", 0) or e.get("output_tokens", 0) for e in events)
+    total_cost = sum(e.get("actual_cost", 0) or e.get("cost_estimate", 0) for e in events)
 
-    # Breakdown by category
-    breakdown = Counter(e.get("bucket", "unknown") for e in events)
+    # Breakdown by bucket
+    breakdown = {}
+    for e in events:
+        bucket = e.get("bucket", "unknown")
+        if bucket not in breakdown:
+            breakdown[bucket] = {"count": 0, "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
+        breakdown[bucket]["count"] += 1
+        breakdown[bucket]["input_tokens"] += e.get("actual_input_tokens", 0) or e.get("input_tokens", 0)
+        breakdown[bucket]["output_tokens"] += e.get("actual_output_tokens", 0) or e.get("output_tokens", 0)
+        breakdown[bucket]["cost"] += e.get("actual_cost", 0) or e.get("cost_estimate", 0)
+
+    # Offloadable = trivial + simple
+    offloadable = sum(
+        breakdown.get(b, {}).get("cost", 0)
+        for b in ("trivial", "simple")
+    )
 
     return {
         "total_events": total_events,
-        "offloaded_events": offloaded_events,
-        "offload_percentage": (offloaded_events / total_events * 100) if total_events > 0 else 0.0,
-        "total_input_tokens": total_input_tokens,
-        "offloaded_input_tokens": offloaded_input_tokens,
-        "offload_token_percentage": (
-            (offloaded_input_tokens / total_input_tokens * 100)
-            if total_input_tokens > 0
-            else 0.0
-        ),
-        "total_cost": total_cost,
-        "offloaded_cost": offloaded_cost,
-        "cost_saved": offloaded_cost,  # rough estimate: local processing cost is ~$0
-        "breakdown": dict(breakdown),
+        "total_input_tokens": total_input,
+        "total_output_tokens": total_output,
+        "total_cost": round(total_cost, 2),
+        "offloadable_cost": round(offloadable, 2),
+        "offloadable_pct": round(offloadable / total_cost * 100, 1) if total_cost > 0 else 0.0,
+        "breakdown": breakdown,
     }
 
 

@@ -3,20 +3,11 @@
 import asyncio
 import json
 import logging
-import os
+import re
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from localllm.retrospective import (
-    DETERMINISTIC_COMMANDS,
-    DETERMINISTIC_TOOLS,
-    LOCAL_LLM_PATTERNS,
-    TOKEN_RATIO,
-    COST_PER_1M_INPUT,
-    COST_PER_1M_OUTPUT,
-    _classify_interaction,
-    Interaction,
-)
 from localllm.monitor.store import MonitorEvent, Store
 
 logger = logging.getLogger(__name__)
@@ -24,15 +15,133 @@ logger = logging.getLogger(__name__)
 DEFAULT_CLAUDE_DIR = Path.home() / ".claude"
 POLL_INTERVAL = 5  # seconds
 
+# ── Pricing (per 1M tokens, USD) ─────────────────────────────────────
 
-def _estimate_tokens(text: str) -> int:
-    return int(len(text.split()) * TOKEN_RATIO)
+PRICING = {
+    "opus": {"input": 15.00, "output": 75.00, "cache_read": 1.50, "cache_create": 18.75},
+    "sonnet": {"input": 3.00, "output": 15.00, "cache_read": 0.30, "cache_create": 3.75},
+    "haiku": {"input": 0.80, "output": 4.00, "cache_read": 0.08, "cache_create": 1.00},
+}
+DEFAULT_PRICING = PRICING["sonnet"]
 
 
-def _estimate_cost(input_tokens: int, output_tokens: int, model: str = "default") -> float:
-    cost = (input_tokens / 1_000_000) * COST_PER_1M_INPUT.get(model, 3.0)
-    cost += (output_tokens / 1_000_000) * COST_PER_1M_OUTPUT.get(model, 15.0)
-    return cost
+def _model_tier(model_str: str) -> str:
+    m = model_str.lower()
+    if "opus" in m:
+        return "opus"
+    if "haiku" in m:
+        return "haiku"
+    return "sonnet"
+
+
+def _compute_cost(
+    input_tokens: int,
+    output_tokens: int,
+    cache_read: int,
+    cache_create: int,
+    model: str,
+) -> float:
+    tier = _model_tier(model)
+    p = PRICING.get(tier, DEFAULT_PRICING)
+    cost = (
+        (input_tokens / 1_000_000) * p["input"]
+        + (output_tokens / 1_000_000) * p["output"]
+        + (cache_read / 1_000_000) * p["cache_read"]
+        + (cache_create / 1_000_000) * p["cache_create"]
+    )
+    return round(cost, 6)
+
+
+# ── Classification ───────────────────────────────────────────────────
+
+SIMPLE_BASH = re.compile(
+    r"^(git\s+(status|log|diff|branch|show|blame|stash)|"
+    r"ls|pwd|mkdir|wc|sort|uniq|cat\s|head\s|tail\s|"
+    r"pip\s+(list|show)|npm\s+list|which|type|file\s)",
+    re.IGNORECASE,
+)
+
+COMPLEX_TOOLS = {"Agent", "NotebookEdit", "EnterPlanMode"}
+
+
+def classify_interaction(
+    tool_calls: list[str],
+    bash_commands: list[str],
+    actual_output_tokens: int,
+    actual_input_tokens: int,
+    tool_call_count: int,
+    has_agent: bool,
+    user_text: str = "",
+) -> str:
+    """Classify based on what Claude *did* (tools, output size), not input text.
+
+    Buckets:
+      trivial  — pure lookups: 1-2 read/grep/glob calls, <300 output tokens,
+                 AND only lookup tools with simple bash
+      simple   — short answers: ≤3 tool calls, <800 output tokens, no edits
+      moderate — focused tasks: multi-tool but bounded work
+      complex  — deep reasoning: agent calls, 8+ tools, or 3000+ output tokens
+    """
+    if not user_text.strip() and actual_output_tokens < 200:
+        return "noise"
+
+    if has_agent:
+        return "complex"
+
+    has_complex_tool = bool(set(tool_calls) & COMPLEX_TOOLS)
+    if has_complex_tool:
+        return "complex"
+
+    all_bash_trivial = all(
+        SIMPLE_BASH.match(cmd.strip())
+        for cmd in bash_commands
+        if cmd.strip()
+    ) if bash_commands else True
+
+    lookup_tools = {"Read", "Glob", "Grep"}
+    edit_tools = {"Edit", "Write"}
+    unique_tools = set(tool_calls)
+
+    if (
+        tool_call_count >= 1
+        and tool_call_count <= 2
+        and unique_tools <= (lookup_tools | {"Bash"})
+        and all_bash_trivial
+        and actual_output_tokens < 300
+    ):
+        return "trivial"
+
+    if (
+        tool_call_count <= 3
+        and actual_output_tokens < 800
+        and not (unique_tools & edit_tools)
+        and all_bash_trivial
+    ):
+        return "simple"
+
+    if (
+        tool_call_count >= 8
+        or actual_output_tokens >= 3000
+    ):
+        return "complex"
+
+    return "moderate"
+
+
+# ── Parsing helpers ──────────────────────────────────────────────────
+
+def _is_tool_result(msg: dict) -> bool:
+    """Check if a 'user' message is actually a tool-result return, not real user input."""
+    content = msg.get("message", {})
+    if isinstance(content, dict):
+        c = content.get("content", "")
+        if isinstance(c, list):
+            return all(
+                isinstance(b, dict) and b.get("type") == "tool_result"
+                for b in c
+                if isinstance(b, dict)
+            )
+    return False
 
 
 def _parse_user_text(msg: dict) -> str:
@@ -51,70 +160,129 @@ def _parse_user_text(msg: dict) -> str:
     return str(content)
 
 
-def _parse_assistant_tools(msg: dict) -> tuple[list[str], list[str]]:
+def _parse_assistant_msg(msg: dict) -> dict:
     tools = []
     bash_cmds = []
-    content = msg.get("message", {}).get("content", [])
+    has_agent = False
+    assistant_msg = msg.get("message", {})
+    content = assistant_msg.get("content", [])
+
     if isinstance(content, list):
         for block in content:
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 tool_name = block.get("name", "")
                 tools.append(tool_name)
+                if tool_name == "Agent":
+                    has_agent = True
                 if tool_name == "Bash":
                     cmd = block.get("input", {}).get("command", "")
                     if cmd:
                         bash_cmds.append(cmd)
-    return tools, bash_cmds
+
+    usage = assistant_msg.get("usage", {})
+    model = assistant_msg.get("model", "")
+    if model == "<synthetic>":
+        model = ""
+
+    return {
+        "tools": tools,
+        "bash_cmds": bash_cmds,
+        "has_agent": has_agent,
+        "input_tokens": usage.get("input_tokens", 0),
+        "output_tokens": usage.get("output_tokens", 0),
+        "cache_read": usage.get("cache_read_input_tokens", 0),
+        "cache_create": usage.get("cache_creation_input_tokens", 0),
+        "model": model,
+    }
 
 
-def _classify_to_bucket(user_text: str, tool_calls: list[str], bash_commands: list[str], input_tokens: int) -> str:
-    interaction = Interaction(
-        timestamp="",
-        session_id="",
-        user_text=user_text,
-        tool_calls=tool_calls,
-        bash_commands=bash_commands,
-        estimated_input_tokens=input_tokens,
-    )
-    return _classify_interaction(interaction)
+# ── Per-file turn accumulator ────────────────────────────────────────
 
+@dataclass
+class PendingTurn:
+    """Accumulates a single user→assistant(s) turn across poll boundaries."""
+    user_text: str = ""
+    tools: list[str] = field(default_factory=list)
+    bash_cmds: list[str] = field(default_factory=list)
+    ts: str = ""
+    session_id: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read: int = 0
+    cache_create: int = 0
+    model: str = ""
+    has_agent: bool = False
+    has_user: bool = False       # got a user message
+    has_response: bool = False   # got at least one assistant message with usage
 
-def parse_session_lines(lines: list[str], session_file: str) -> list[MonitorEvent]:
-    """Parse raw JSONL lines into MonitorEvents."""
-    events = []
-    current_user_text = ""
-    current_tools: list[str] = []
-    current_bash_cmds: list[str] = []
-    current_ts = ""
-    current_session = ""
+    def add_assistant(self, parsed: dict):
+        self.tools.extend(parsed["tools"])
+        self.bash_cmds.extend(parsed["bash_cmds"])
+        if parsed["has_agent"]:
+            self.has_agent = True
+        self.input_tokens += parsed["input_tokens"]
+        self.output_tokens += parsed["output_tokens"]
+        self.cache_read += parsed["cache_read"]
+        self.cache_create += parsed["cache_create"]
+        if parsed["model"]:
+            self.model = parsed["model"]
+        if parsed["input_tokens"] or parsed["output_tokens"]:
+            self.has_response = True
 
-    def flush():
-        if not current_user_text:
-            return
-        input_tokens = _estimate_tokens(current_user_text)
-        output_tokens = input_tokens * 2  # rough estimate
-        bucket = _classify_to_bucket(current_user_text, current_tools, current_bash_cmds, input_tokens)
-        cost = _estimate_cost(input_tokens, output_tokens)
+    def to_event(self) -> MonitorEvent | None:
+        """Convert to a MonitorEvent if this turn has both user + response."""
+        if not self.has_user and not self.has_response:
+            return None
 
-        # Determine if this event was offloaded (local processing instead of Claude API)
-        offloaded = bucket in ("deterministic", "local_llm")
-        offload_reason = bucket if offloaded else ""
-
-        events.append(MonitorEvent(
-            timestamp=current_ts or datetime.now().isoformat(),
-            session_id=current_session,
+        tool_call_count = len(self.tools)
+        bucket = classify_interaction(
+            self.tools,
+            self.bash_cmds,
+            self.output_tokens,
+            self.input_tokens,
+            tool_call_count,
+            self.has_agent,
+            self.user_text,
+        )
+        cost = _compute_cost(
+            self.input_tokens, self.output_tokens,
+            self.cache_read, self.cache_create,
+            self.model,
+        )
+        return MonitorEvent(
+            timestamp=self.ts or datetime.now().isoformat(),
+            session_id=self.session_id,
             event_type="prompt",
             source="session_file",
             bucket=bucket,
-            user_text=current_user_text[:500],  # truncate for storage
-            tool_calls=current_tools[:],
-            bash_commands=current_bash_cmds[:],
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
+            user_text=self.user_text[:500],
+            tool_calls=self.tools[:],
+            bash_commands=self.bash_cmds[:],
+            input_tokens=0,
+            output_tokens=0,
+            actual_input_tokens=self.input_tokens,
+            actual_output_tokens=self.output_tokens,
+            cache_read_tokens=self.cache_read,
+            cache_create_tokens=self.cache_create,
+            model=self.model,
+            tool_call_count=tool_call_count,
+            has_agent_calls=self.has_agent,
+            actual_cost=cost,
             cost_estimate=cost,
-            offloaded=offloaded,
-            offload_reason=offload_reason,
-        ))
+        )
+
+
+def _build_event(turn: PendingTurn) -> MonitorEvent | None:
+    """Finalize a pending turn into an event, only if it has real data."""
+    return turn.to_event()
+
+
+# ── Batch parsing (for backfill — reads complete files) ──────────────
+
+def parse_session_lines(lines: list[str], session_file: str) -> list[MonitorEvent]:
+    """Parse raw JSONL lines into MonitorEvents. Used for backfill of complete files."""
+    events = []
+    current = PendingTurn()
 
     for line in lines:
         line = line.strip()
@@ -130,27 +298,42 @@ def parse_session_lines(lines: list[str], session_file: str) -> list[MonitorEven
         session_id = msg.get("sessionId", "")
 
         if msg_type == "user":
-            flush()
-            current_user_text = _parse_user_text(msg)
-            current_tools = []
-            current_bash_cmds = []
-            current_ts = timestamp
-            current_session = session_id
+            if _is_tool_result(msg):
+                # Tool result — continuation of current turn, not a new prompt
+                continue
+            # Real user message — flush previous turn
+            event = _build_event(current)
+            if event:
+                events.append(event)
+            # Start new turn
+            current = PendingTurn(
+                user_text=_parse_user_text(msg),
+                ts=timestamp,
+                session_id=session_id,
+                has_user=True,
+            )
 
         elif msg_type == "assistant":
-            tools, cmds = _parse_assistant_tools(msg)
-            current_tools.extend(tools)
-            current_bash_cmds.extend(cmds)
+            parsed = _parse_assistant_msg(msg)
+            current.add_assistant(parsed)
 
-    flush()
+    # Flush final turn
+    event = _build_event(current)
+    if event:
+        events.append(event)
+
     return events
 
+
+# ── Live tailer ──────────────────────────────────────────────────────
 
 class SessionFileTailer:
     def __init__(self, store: Store, claude_dir: Path | None = None):
         self.store = store
         self.claude_dir = claude_dir or DEFAULT_CLAUDE_DIR
         self._running = False
+        # Per-file pending turn state — survives across poll cycles
+        self._pending: dict[str, PendingTurn] = {}
 
     def backfill(self, days: int = 90):
         """Parse all existing session files and ingest historical data."""
@@ -168,13 +351,12 @@ class SessionFileTailer:
             file_path = str(session_file)
             existing_offset = self.store.get_file_position(file_path)
             if existing_offset > 0:
-                continue  # already processed
+                continue
 
             try:
                 with open(session_file) as f:
                     content = f.read()
                     lines = content.splitlines()
-                    # Filter by cutoff
                     filtered = []
                     for line in lines:
                         try:
@@ -193,7 +375,6 @@ class SessionFileTailer:
                         self.store.insert_event(event)
                     count += len(events)
 
-                    # Mark file as fully read
                     stat = session_file.stat()
                     self.store.set_file_position(file_path, stat.st_size, stat.st_mtime)
 
@@ -228,20 +409,61 @@ class SessionFileTailer:
 
         offset = self.store.get_file_position(file_path)
         if stat.st_size <= offset:
-            return  # no new data
+            return
 
         try:
             with open(path) as f:
                 f.seek(offset)
                 new_content = f.read()
                 new_lines = new_content.splitlines()
-                events = parse_session_lines(new_lines, file_path)
-                for event in events:
+
+                pending = self._pending.get(file_path, PendingTurn())
+                events_to_insert = []
+
+                for line in new_lines:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    msg_type = msg.get("type", "")
+                    timestamp = msg.get("timestamp", "")
+                    session_id = msg.get("sessionId", "")
+
+                    if msg_type == "user":
+                        if _is_tool_result(msg):
+                            # Tool result — continuation, not a new prompt
+                            continue
+                        # New user message = previous turn is complete — flush it
+                        if pending.has_user and pending.has_response:
+                            event = _build_event(pending)
+                            if event:
+                                events_to_insert.append(event)
+                        # Start new pending turn
+                        pending = PendingTurn(
+                            user_text=_parse_user_text(msg),
+                            ts=timestamp,
+                            session_id=session_id,
+                            has_user=True,
+                        )
+
+                    elif msg_type == "assistant":
+                        parsed = _parse_assistant_msg(msg)
+                        pending.add_assistant(parsed)
+
+                # Store pending state for next poll — do NOT flush here,
+                # because the assistant may still be streaming more messages.
+                self._pending[file_path] = pending
+
+                for event in events_to_insert:
                     self.store.insert_event(event)
 
                 self.store.set_file_position(file_path, stat.st_size, stat.st_mtime)
-                if events:
-                    logger.debug("Ingested %d events from %s", len(events), path.name)
+                if events_to_insert:
+                    logger.debug("Ingested %d events from %s", len(events_to_insert), path.name)
 
         except (OSError, PermissionError) as e:
             logger.warning("Failed to read %s: %s", path, e)

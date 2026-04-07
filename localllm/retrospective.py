@@ -27,13 +27,12 @@ COST_PER_1M_OUTPUT = {
 # Token estimation: ~0.75 tokens per word
 TOKEN_RATIO = 0.75
 
-# Tool calls that signal deterministic work
+# These are kept for backward compat with format_report pattern extraction
 DETERMINISTIC_TOOLS = {
     "Read", "Glob", "Grep", "Edit", "Write",
-    "Bash",  # further classified by command content
+    "Bash",
 }
 
-# Bash commands that are clearly deterministic
 DETERMINISTIC_COMMANDS = re.compile(
     r"^(git\s+(status|log|diff|branch|checkout|add|commit|push|pull|stash|show|blame)|"
     r"ls|cd|pwd|mkdir|cp|mv|rm|cat|head|tail|wc|sort|uniq|find|grep|rg|sed|awk|"
@@ -43,7 +42,6 @@ DETERMINISTIC_COMMANDS = re.compile(
     re.IGNORECASE,
 )
 
-# Patterns suggesting local-LLM-level work
 LOCAL_LLM_PATTERNS = re.compile(
     r"(summarize|summarise|summary|classify|categorize|reformat|rephrase|"
     r"commit message|changelog|describe this|explain this error|"
@@ -63,7 +61,12 @@ class Interaction:
     bash_commands: list[str] = field(default_factory=list)
     estimated_input_tokens: int = 0
     estimated_output_tokens: int = 0
-    bucket: str = "claude"  # deterministic, local_llm, or claude
+    actual_input_tokens: int = 0
+    actual_output_tokens: int = 0
+    actual_cache_read_tokens: int = 0
+    actual_cache_create_tokens: int = 0
+    model: str = ""
+    bucket: str = "moderate"  # trivial, simple, moderate, complex, noise
 
 
 @dataclass
@@ -72,6 +75,11 @@ class RetrospectiveReport:
     days_analyzed: int = 0
     sessions_analyzed: int = 0
     total_interactions: int = 0
+    trivial: list[Interaction] = field(default_factory=list)
+    simple: list[Interaction] = field(default_factory=list)
+    moderate: list[Interaction] = field(default_factory=list)
+    complex: list[Interaction] = field(default_factory=list)
+    # Legacy aliases for backward compat with format_report
     deterministic: list[Interaction] = field(default_factory=list)
     local_llm: list[Interaction] = field(default_factory=list)
     claude_required: list[Interaction] = field(default_factory=list)
@@ -85,37 +93,76 @@ def _estimate_tokens(text: str) -> int:
 
 
 def _classify_interaction(interaction: Interaction) -> str:
-    """Classify a single interaction into a bucket."""
-    # If ALL tool calls are deterministic and no substantial user reasoning needed
-    if interaction.tool_calls:
-        non_deterministic = [t for t in interaction.tool_calls if t not in DETERMINISTIC_TOOLS]
-        if not non_deterministic:
-            # Check if bash commands are all simple
-            if interaction.bash_commands:
-                all_simple = all(
-                    DETERMINISTIC_COMMANDS.match(cmd.strip())
-                    for cmd in interaction.bash_commands
-                    if cmd.strip()
-                )
-                if all_simple:
-                    return "deterministic"
-            elif interaction.tool_calls:
-                # Pure file ops (Read, Grep, Glob, Edit, Write) with no Bash
-                return "deterministic"
+    """Classify based on what Claude *did* (tools, output size), not input text.
 
-    # Check if the user's request matches local-LLM patterns
-    if LOCAL_LLM_PATTERNS.search(interaction.user_text):
-        # Short interactions with simple asks
-        if interaction.estimated_input_tokens < 5000:
-            return "local_llm"
+    Buckets:
+      trivial  — pure lookups: 1-2 read/grep/glob calls, tiny output
+      simple   — short answers or small edits: ≤3 tool calls, small output
+      moderate — focused tasks: multi-tool but bounded
+      complex  — deep reasoning: agent calls, many tools, or large output
+    """
+    text = interaction.user_text.strip()
 
-    # Short, simple interactions without complex tool chains
-    if (interaction.estimated_input_tokens < 500
-            and len(interaction.tool_calls) <= 1
-            and not interaction.bash_commands):
-        return "local_llm"
+    # Noise: interrupted requests, empty, system messages
+    if not text or text.startswith("[Request interrupted"):
+        return "noise"
+    if text.startswith("<local-command"):
+        return "noise"
 
-    return "claude"
+    # Use actual output tokens if available, otherwise estimate
+    output_tokens = interaction.actual_output_tokens
+    if output_tokens == 0:
+        # Fallback: estimate from tool calls (rough heuristic)
+        output_tokens = max(interaction.estimated_input_tokens * 2, 200)
+
+    tool_count = len(interaction.tool_calls)
+    unique_tools = set(interaction.tool_calls)
+    has_agent = "Agent" in unique_tools
+
+    # Noise: session-start overhead with no real user text
+    if not text and output_tokens < 200:
+        return "noise"
+
+    if has_agent:
+        return "complex"
+
+    lookup_tools = {"Read", "Glob", "Grep"}
+    edit_tools = {"Edit", "Write"}
+    simple_bash_re = re.compile(
+        r"^(git\s+(status|log|diff|show|blame|stash)|ls|pwd|mkdir|wc|"
+        r"sort|uniq|cat\s|head\s|tail\s|pip\s+(list|show)|which|type|file\s)",
+        re.IGNORECASE,
+    )
+    all_bash_trivial = all(
+        simple_bash_re.match(cmd.strip())
+        for cmd in interaction.bash_commands
+        if cmd.strip()
+    ) if interaction.bash_commands else True
+
+    # Trivial: ONLY pure lookups with at least one tool call
+    if (
+        tool_count >= 1
+        and tool_count <= 2
+        and unique_tools <= (lookup_tools | {"Bash"})
+        and all_bash_trivial
+        and output_tokens < 300
+    ):
+        return "trivial"
+
+    # Simple: short response, few tools, no edits
+    if (
+        tool_count <= 3
+        and output_tokens < 800
+        and not (unique_tools & edit_tools)
+        and all_bash_trivial
+    ):
+        return "simple"
+
+    # Complex: many tools, large output, or heavy editing
+    if tool_count >= 8 or output_tokens >= 3000:
+        return "complex"
+
+    return "moderate"
 
 
 def _extract_deterministic_pattern(interaction: Interaction) -> str:
@@ -158,6 +205,53 @@ def _extract_local_llm_pattern(interaction: Interaction) -> str:
     return "simple Q&A"
 
 
+def _extract_concrete_action(interaction: Interaction) -> str:
+    """Extract what actually happened — the specific file, command, or question."""
+    # For bash commands, show the actual command (truncated)
+    if interaction.bash_commands:
+        cmd = interaction.bash_commands[0].strip()
+        # Normalize paths to just filename
+        cmd = re.sub(r'/[^\s]+/([^\s/]+)', r'…/\1', cmd)
+        return cmd[:120]
+
+    # For tool calls, use the user's prompt as the description
+    text = interaction.user_text.strip()
+    if not text:
+        return "(empty prompt)"
+
+    # Truncate to first line or 120 chars
+    first_line = text.split('\n')[0].strip()
+    if len(first_line) > 120:
+        return first_line[:117] + "..."
+    return first_line
+
+
+def _group_repeated_actions(interactions: list['Interaction']) -> list[tuple[str, int, str, float]]:
+    """Group interactions by concrete action, return (action, count, category, est_cost).
+
+    Groups similar actions together using the first 60 chars as a key,
+    then sorts by frequency. Returns top groups with example text.
+    """
+    from collections import defaultdict
+
+    groups: dict[str, list['Interaction']] = defaultdict(list)
+    for i in interactions:
+        action = _extract_concrete_action(i)
+        # Use a normalized key for grouping (lowercase, first 60 chars)
+        key = action.lower()[:60]
+        groups[key].append(i)
+
+    results = []
+    for key, group in groups.items():
+        example = _extract_concrete_action(group[0])
+        cost = _estimate_cost(group)
+        results.append((example, len(group), group[0].bucket, cost))
+
+    # Sort by count descending, then cost descending
+    results.sort(key=lambda x: (-x[1], -x[3]))
+    return results
+
+
 def _parse_session_file(path: Path, cutoff: datetime) -> list[Interaction]:
     """Parse a JSONL session transcript into interactions."""
     interactions = []
@@ -166,6 +260,11 @@ def _parse_session_file(path: Path, cutoff: datetime) -> list[Interaction]:
     current_bash_cmds = []
     current_ts = ""
     current_session = ""
+    current_actual_input = 0
+    current_actual_output = 0
+    current_actual_cache_read = 0
+    current_actual_cache_create = 0
+    current_model = ""
 
     try:
         with open(path) as f:
@@ -202,6 +301,11 @@ def _parse_session_file(path: Path, cutoff: datetime) -> list[Interaction]:
                             tool_calls=current_tools[:],
                             bash_commands=current_bash_cmds[:],
                             estimated_input_tokens=_estimate_tokens(current_user_text),
+                            actual_input_tokens=current_actual_input,
+                            actual_output_tokens=current_actual_output,
+                            actual_cache_read_tokens=current_actual_cache_read,
+                            actual_cache_create_tokens=current_actual_cache_create,
+                            model=current_model,
                         )
                         interaction.bucket = _classify_interaction(interaction)
                         interactions.append(interaction)
@@ -225,10 +329,16 @@ def _parse_session_file(path: Path, cutoff: datetime) -> list[Interaction]:
                     current_bash_cmds = []
                     current_ts = timestamp
                     current_session = session_id
+                    current_actual_input = 0
+                    current_actual_output = 0
+                    current_actual_cache_read = 0
+                    current_actual_cache_create = 0
+                    current_model = ""
 
                 elif msg_type == "assistant":
-                    # Extract tool calls from assistant messages
-                    content = msg.get("message", {}).get("content", [])
+                    # Extract tool calls and usage from assistant messages
+                    assistant_msg = msg.get("message", {})
+                    content = assistant_msg.get("content", [])
                     if isinstance(content, list):
                         for block in content:
                             if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -239,6 +349,17 @@ def _parse_session_file(path: Path, cutoff: datetime) -> list[Interaction]:
                                     if cmd:
                                         current_bash_cmds.append(cmd)
 
+                    # Accumulate actual token usage
+                    usage = assistant_msg.get("usage", {})
+                    if usage:
+                        current_actual_input += usage.get("input_tokens", 0)
+                        current_actual_output += usage.get("output_tokens", 0)
+                        current_actual_cache_read += usage.get("cache_read_input_tokens", 0)
+                        current_actual_cache_create += usage.get("cache_creation_input_tokens", 0)
+                        m = assistant_msg.get("model", "")
+                        if m and m != "<synthetic>":
+                            current_model = m
+
         # Don't forget last interaction
         if current_user_text:
             interaction = Interaction(
@@ -248,6 +369,11 @@ def _parse_session_file(path: Path, cutoff: datetime) -> list[Interaction]:
                 tool_calls=current_tools[:],
                 bash_commands=current_bash_cmds[:],
                 estimated_input_tokens=_estimate_tokens(current_user_text),
+                actual_input_tokens=current_actual_input,
+                actual_output_tokens=current_actual_output,
+                actual_cache_read_tokens=current_actual_cache_read,
+                actual_cache_create_tokens=current_actual_cache_create,
+                model=current_model,
             )
             interaction.bucket = _classify_interaction(interaction)
             interactions.append(interaction)
@@ -314,16 +440,25 @@ def analyze(
 
     # Sort into buckets
     for interaction in all_interactions:
-        if interaction.bucket == "deterministic":
-            report.deterministic.append(interaction)
+        bucket = interaction.bucket
+        if bucket == "noise":
+            continue
+        elif bucket == "trivial":
+            report.trivial.append(interaction)
+            report.deterministic.append(interaction)  # legacy
             pattern = _extract_deterministic_pattern(interaction)
             report.deterministic_patterns[pattern] += 1
-        elif interaction.bucket == "local_llm":
-            report.local_llm.append(interaction)
+        elif bucket == "simple":
+            report.simple.append(interaction)
+            report.local_llm.append(interaction)  # legacy
             pattern = _extract_local_llm_pattern(interaction)
             report.local_llm_patterns[pattern] += 1
-        else:
-            report.claude_required.append(interaction)
+        elif bucket == "moderate":
+            report.moderate.append(interaction)
+            report.claude_required.append(interaction)  # legacy
+        elif bucket == "complex":
+            report.complex.append(interaction)
+            report.claude_required.append(interaction)  # legacy
 
     # Try API costs
     report.api_cost_actual = _try_fetch_api_costs()
@@ -332,15 +467,33 @@ def analyze(
 
 
 def _estimate_cost(interactions: list[Interaction], model: str = "default") -> float:
-    """Estimate cost for a list of interactions."""
-    total_input = sum(i.estimated_input_tokens for i in interactions)
-    total_output = sum(i.estimated_output_tokens for i in interactions)
-    # Rough output estimate: 2x input tokens for assistant responses
-    if total_output == 0:
-        total_output = total_input * 2
-    cost = (total_input / 1_000_000) * COST_PER_1M_INPUT[model]
-    cost += (total_output / 1_000_000) * COST_PER_1M_OUTPUT[model]
-    return cost
+    """Compute cost for a list of interactions using actual token data when available."""
+    total_cost = 0.0
+    for i in interactions:
+        if i.actual_input_tokens or i.actual_output_tokens or i.actual_cache_read_tokens:
+            # Use actual token data with correct per-model pricing
+            m = i.model or "default"
+            if "haiku" in m:
+                tier = "haiku"
+            elif "sonnet" in m:
+                tier = "sonnet"
+            elif "opus" in m:
+                tier = "opus"
+            else:
+                tier = model
+            total_cost += (
+                i.actual_input_tokens / 1_000_000 * COST_PER_1M_INPUT.get(tier, COST_PER_1M_INPUT["default"])
+                + i.actual_output_tokens / 1_000_000 * COST_PER_1M_OUTPUT.get(tier, COST_PER_1M_OUTPUT["default"])
+                + i.actual_cache_read_tokens / 1_000_000 * 1.50  # cache read
+                + i.actual_cache_create_tokens / 1_000_000 * 18.75  # cache create (Opus)
+            )
+        else:
+            # Fallback to estimate
+            total_input = i.estimated_input_tokens
+            total_output = i.estimated_output_tokens or total_input * 2
+            total_cost += (total_input / 1_000_000) * COST_PER_1M_INPUT[model]
+            total_cost += (total_output / 1_000_000) * COST_PER_1M_OUTPUT[model]
+    return total_cost
 
 
 def generate_demo_data() -> RetrospectiveReport:
@@ -504,7 +657,7 @@ def anonymize_report(report: RetrospectiveReport) -> RetrospectiveReport:
 def format_report(report: RetrospectiveReport) -> str:
     """Format the report as a human-readable string."""
     lines = []
-    lines.append(f"=== LocalLLM Retrospective (last {report.days_analyzed} days) ===")
+    lines.append(f"=== LocalLLM Usage Report (last {report.days_analyzed} days) ===")
     lines.append("")
     lines.append(f"Sessions analyzed: {report.sessions_analyzed}")
     lines.append(f"Total interactions: {report.total_interactions}")
@@ -514,38 +667,50 @@ def format_report(report: RetrospectiveReport) -> str:
         lines.append("No interactions found. Make sure Claude Code session data exists at ~/.claude/projects/")
         return "\n".join(lines)
 
-    n_det = len(report.deterministic)
-    n_llm = len(report.local_llm)
-    n_claude = len(report.claude_required)
-    total = report.total_interactions
+    n_trivial = len(report.trivial)
+    n_simple = len(report.simple)
+    n_moderate = len(report.moderate)
+    n_complex = len(report.complex)
+    total = n_trivial + n_simple + n_moderate + n_complex
+    if total == 0:
+        total = 1  # avoid div by zero
 
-    cost_det = _estimate_cost(report.deterministic)
-    cost_llm = _estimate_cost(report.local_llm)
-    cost_claude = _estimate_cost(report.claude_required)
+    cost_trivial = _estimate_cost(report.trivial)
+    cost_simple = _estimate_cost(report.simple)
+    cost_moderate = _estimate_cost(report.moderate)
+    cost_complex = _estimate_cost(report.complex)
+    total_cost = cost_trivial + cost_simple + cost_moderate + cost_complex
 
     lines.append("")
-    lines.append("BUCKET BREAKDOWN:")
-    lines.append(f"  Deterministic (Python scripts)    {n_det:>4}  ({n_det*100//total:>2}%)  ~${cost_det:.2f} estimated")
-    lines.append(f"  Local LLM (Ollama/llama.cpp)      {n_llm:>4}  ({n_llm*100//total:>2}%)  ~${cost_llm:.2f} estimated")
-    lines.append(f"  Claude-required                   {n_claude:>4}  ({n_claude*100//total:>2}%)  ~${cost_claude:.2f} estimated")
+    lines.append("COMPLEXITY BREAKDOWN:")
+    lines.append(f"  Trivial  (pure lookups)           {n_trivial:>4}  ({n_trivial*100//total:>2}%)  ${cost_trivial:.2f}")
+    lines.append(f"  Simple   (short answers/edits)    {n_simple:>4}  ({n_simple*100//total:>2}%)  ${cost_simple:.2f}")
+    lines.append(f"  Moderate (focused tasks)          {n_moderate:>4}  ({n_moderate*100//total:>2}%)  ${cost_moderate:.2f}")
+    lines.append(f"  Complex  (deep reasoning/agents)  {n_complex:>4}  ({n_complex*100//total:>2}%)  ${cost_complex:.2f}")
+    lines.append(f"  TOTAL                                        ${total_cost:.2f}")
 
-    if report.deterministic_patterns:
+    # Cost breakdown by what could be cheaper
+    offloadable = cost_trivial + cost_simple
+    if total_cost > 0:
         lines.append("")
-        lines.append("TOP DETERMINISTIC CANDIDATES:")
-        for i, (pattern, count) in enumerate(report.deterministic_patterns.most_common(5), 1):
-            lines.append(f"  {i}. {pattern:<40} — {count} occurrences")
+        lines.append(f"POTENTIAL SAVINGS: ${offloadable:.2f} ({offloadable*100/total_cost:.0f}% of total)")
+        lines.append(f"  → Trivial (automate with scripts): ${cost_trivial:.2f}")
+        lines.append(f"  → Simple (offload to local LLM):   ${cost_simple:.2f}")
 
-    if report.local_llm_patterns:
+    # Top expensive interactions
+    all_sorted = sorted(
+        report.trivial + report.simple + report.moderate + report.complex,
+        key=lambda i: _estimate_cost([i]),
+        reverse=True,
+    )
+    if all_sorted:
         lines.append("")
-        lines.append("TOP LOCAL LLM CANDIDATES:")
-        for i, (pattern, count) in enumerate(report.local_llm_patterns.most_common(5), 1):
-            lines.append(f"  {i}. {pattern:<40} — {count} occurrences")
-
-    savings = cost_det + cost_llm
-    lines.append("")
-    lines.append(f"POTENTIAL MONTHLY SAVINGS: ${savings:.2f} ({savings*100/(cost_det+cost_llm+cost_claude):.0f}%)")
-    lines.append(f"  → Automate deterministic: ${cost_det:.2f}")
-    lines.append(f"  → Offload to local LLM:  ${cost_llm:.2f}")
+        lines.append("TOP 10 MOST EXPENSIVE INTERACTIONS:")
+        for i, interaction in enumerate(all_sorted[:10], 1):
+            cost = _estimate_cost([interaction])
+            first_line = interaction.user_text.split('\n')[0].strip()[:80]
+            tokens = interaction.actual_input_tokens + interaction.actual_output_tokens
+            lines.append(f"  {i:>2}. ${cost:.2f}  [{interaction.bucket:>8}]  {tokens:>7} tok  {first_line}")
 
     if report.api_cost_actual is not None:
         lines.append("")

@@ -112,5 +112,32 @@ def monitor(port: int, no_open: bool, backfill_days: int, daemon: bool, stop: bo
     )
 
 
+@cli.command()
+@click.option("--days", default=90, help="Days of history to reprocess.")
+@click.confirmation_option(prompt="This will delete all existing events and reprocess from session files. Continue?")
+def rebackfill(days: int):
+    """Wipe monitor DB events and rebackfill with the v2 classifier + actual token data."""
+    from localllm.monitor.store import Store
+    from localllm.monitor.collector import SessionFileTailer
+
+    store = Store()
+    click.echo(f"Clearing existing events...")
+    store.clear_events()
+    click.echo(f"Backfilling {days} days with v2 classifier...")
+    tailer = SessionFileTailer(store)
+    tailer.backfill(days=days)
+
+    # Show quick summary
+    from datetime import datetime, timedelta
+    now = datetime.now()
+    start = (now - timedelta(days=days)).isoformat()
+    summary = store.get_summary(start, now.isoformat())
+    click.echo(f"Done. {summary['total_requests']} events ingested.")
+    click.echo(f"  Total cost: ${summary['total_cost']:.2f}")
+    for bucket, data in summary.get("buckets", {}).items():
+        click.echo(f"  {bucket}: {data['count']} events, ${data['cost']:.2f}")
+    store.close()
+
+
 if __name__ == "__main__":
     cli()
